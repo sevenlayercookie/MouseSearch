@@ -3031,6 +3031,14 @@ function formatPrimarySeriesLabel(primarySeries) {
 function initializeEventStream() {
     const eventSource = new EventSource(`${APP_BASE}/events`);
 
+    eventSource.onopen = function () {
+        // Events missed while disconnected are not replayed. In particular,
+        // completed torrents leave the monitor and will never broadcast again.
+        for (const [hash, resultItem] of hashToElementMap) {
+            fetchAndUpdateTorrentStatus(hash, resultItem);
+        }
+    };
+
     eventSource.onmessage = function (event) {
         try {
             const data = JSON.parse(event.data);
@@ -3257,22 +3265,46 @@ function updateTorrentUI(hash, data, resultItem) {
 
     const errorStates = ['error', 'missingFiles'];
     const seedingStates = ['uploading', 'stalledUP', 'checkingUP', 'forcedUP', 'pausedUP', 'queuedUP'];
-    const downloadingStates = ['downloading', 'metaDL', 'stalledDL', 'checkingDL', 'forcedDL', 'allocating', 'moving', 'checkingResumeData', 'queuedDL', 'pausedDL'];
+    const downloadingStates = ['downloading', 'metaDL', 'forcedMetaDL', 'stalledDL', 'checkingDL', 'forcedDL', 'allocating', 'moving', 'checkingResumeData', 'queuedDL', 'pausedDL', 'stoppedDL'];
 
     let htmlContent = '';
     if (downloadingStates.includes(state)) {
-        const isPaused = state.includes('paused');
-        const animatedClass = isPaused ? '' : 'progress-bar-striped progress-bar-animated';
-        const bgClass = isPaused ? 'bg-secondary' : 'bg-primary';
-        const etaText = isPaused ? 'Paused' : `ETA: ${formatDuration(etaSeconds)}`;
-        const stateLabel = state === 'metaDL' ? 'Metadata' : (isPaused ? 'Paused' : 'Downloading');
+        const isPaused = ['pausedDL', 'stoppedDL'].includes(state);
+        const isQueued = state === 'queuedDL';
+        const isConnecting = state === 'stalledDL'
+            || (['downloading', 'forcedDL'].includes(state) && !data.progress && !(data.dlspeed > 0));
+        const preparationLabels = {
+            metaDL: 'Fetching metadata', forcedMetaDL: 'Fetching metadata',
+            checkingDL: 'Checking files', checkingResumeData: 'Checking saved progress',
+            allocating: 'Preparing files', moving: 'Moving files',
+        };
+        const isPreparing = !!preparationLabels[state];
+        const isWaiting = isPaused || isQueued || isConnecting || isPreparing;
+        const animatedClass = isPaused || isQueued ? '' : 'progress-bar-striped progress-bar-animated';
+        const bgClass = isPaused || isQueued ? 'bg-secondary' : 'bg-primary';
+        const hasEta = Number.isFinite(etaSeconds) && etaSeconds > 0 && etaSeconds < 8640000;
+        const etaText = !isWaiting && hasEta ? `ETA: ${formatDuration(etaSeconds)}` : '';
+        const stateLabel = isPaused ? 'Paused' : isQueued ? 'Queued'
+            : preparationLabels[state] || (isConnecting ? 'Connecting to peers' : 'Downloading');
+        const activityIcon = isConnecting || isPreparing
+            ? '<span class="spinner-border spinner-border-sm me-1 align-middle" aria-hidden="true"></span>' : '';
+        let statusDetail = '';
+        if (isConnecting) {
+            const connectedPeers = Number(data.num_seeds || 0) + Number(data.num_leechs || 0);
+            statusDetail = connectedPeers > 0
+                ? `${connectedPeers} peer${connectedPeers === 1 ? '' : 's'} connected. Waiting for data.`
+                : 'Torrent added. Waiting for peers to send data.';
+        } else if (isQueued) {
+            statusDetail = 'Torrent added. Waiting for a download slot.';
+        }
         htmlContent = `
             <div class="d-flex justify-content-between small mb-1 text-muted">
-                <span>${stateLabel}</span><span>${etaText}</span>
+                <span>${activityIcon}${stateLabel}</span><span>${etaText}</span>
             </div>
             <div class="progress" role="progressbar" aria-label="Download progress" aria-valuenow="${progressPercent}" aria-valuemin="0" aria-valuemax="100" style="height: 20px;">
                 <div class="progress-bar ${animatedClass} ${bgClass}" style="width: ${progressPercent}%">${progressPercent}%</div>
-            </div>`;
+            </div>
+            ${statusDetail ? `<div class="small text-body-secondary mt-1">${statusDetail}</div>` : ''}`;
     } else if (seedingStates.includes(state) || progressPercent >= 100) {
         htmlContent = `
              <div class="d-flex justify-content-between small mb-1 text-success">
@@ -3322,7 +3354,7 @@ function updateTorrentUI(hash, data, resultItem) {
 function pollTorrentStatus(hash, resultItem) {
     hashToElementMap.set(hash, resultItem);
 
-    const waitingHtml = `<span class="badge bg-info text-wrap">Waiting for updates...</span>`;
+    const waitingHtml = `<span class="badge bg-info text-wrap"><span class="spinner-border spinner-border-sm me-1 align-middle" aria-hidden="true"></span>Added · Checking download status…</span>`;
 
     // 1. Update List Item Containers
     if (resultItem) {
@@ -8809,7 +8841,7 @@ document.addEventListener("DOMContentLoaded", async function () {
                         resultItem = document.querySelector(`.result-item[data-torrent-id="${downloadData.id}"]`);
                     }
 
-                    const resolvingHtml = `<span class="badge bg-info text-wrap">Resolving torrent...</span>`;
+                    const resolvingHtml = `<span class="badge bg-info text-wrap"><span class="spinner-border spinner-border-sm me-1 align-middle" aria-hidden="true"></span>Added · Checking download status…</span>`;
 
                     // Update List Item
                     if (resultItem) {

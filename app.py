@@ -6883,10 +6883,13 @@ async def events():
                 f"duration_s={connection_duration:.1f} active_clients={len(connected_websockets)}"
             )
 
-    return Response(event_stream(), mimetype='text/event-stream', headers={
+    response = Response(event_stream(), mimetype='text/event-stream', headers={
         'Cache-Control': 'no-cache',
         'X-Accel-Buffering': 'no' # Helpful for Nginx/proxies
     })
+    # Quart's default response timeout closes even active streams after 60s.
+    response.timeout = None
+    return response
 
 @app.route('/organize', methods=['POST'])
 @app.route('/organize/<hash_val>', methods=['POST'])
