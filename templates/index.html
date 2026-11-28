@@ -57,6 +57,9 @@
 </head>
 
 <body class="bg-body-tertiary">
+  {# Watches: administrators, and signed-in users when the administrator allows it. #}
+  {% set CAN_WATCH = WATCHES_ENABLED and (IS_ADMIN or (AUTH_ENABLED and CURRENT_ACCOUNT and not CURRENT_ACCOUNT.guest
+     and WATCHES_ALLOW_USERS and 'request' in CURRENT_ACCOUNT.capabilities)) %}
   <svg xmlns="http://www.w3.org/2000/svg" class="d-none">
     <symbol id="check2" viewBox="0 0 16 16">
       <path
@@ -290,7 +293,7 @@
               <span class="badge text-bg-warning ms-1 rounded-pill d-none" id="requests-pending-badge">0</span>
             </button>
             {% endif %}
-            {% if WATCHES_ENABLED and IS_ADMIN %}
+            {% if CAN_WATCH %}
             <button class="btn btn-outline-secondary" type="button" data-bs-toggle="offcanvas"
               data-bs-target="#watchesOffcanvas" aria-controls="watchesOffcanvas">
               <i class="bi bi-binoculars me-2"></i>Watches
@@ -594,7 +597,7 @@
   {% endif %}
   {% include 'modals/download_confirm.html' %}
   {% include 'modals/book_details.html' %}
-  {% if WATCHES_ENABLED and IS_ADMIN %}{% include 'modals/watches_offcanvas.html' %}{% endif %}
+  {% if CAN_WATCH %}{% include 'modals/watches_offcanvas.html' %}{% endif %}
   {% if AUTH_ENABLED and CURRENT_ACCOUNT %}{% include 'modals/account.html' %}{% endif %}
 
   <script src="{{ url_for('static', filename='bootstrap/js/bootstrap.bundle.min.js') }}">import "bootstrap";</script>
@@ -605,7 +608,7 @@
     window.mamSortedResultModes = {{ MAM_SORTED_RESULT_MODES | tojson }};
   </script>
   <script src="{{ url_for('static', filename='js/main.js', v=STATIC_ASSET_VERSION) }}"></script>
-  {% if WATCHES_ENABLED and IS_ADMIN %}<script src="{{ url_for('static', filename='js/watches.js', v=STATIC_ASSET_VERSION) }}"></script>{% endif %}
+  {% if CAN_WATCH %}<script src="{{ url_for('static', filename='js/watches.js', v=STATIC_ASSET_VERSION) }}"></script>{% endif %}
   <script src="{{ url_for('static', filename='js/passkeys.js', v=STATIC_ASSET_VERSION) }}"></script>
   <script src="{{ url_for('static', filename='js/accounts.js', v=STATIC_ASSET_VERSION) }}"></script>
 

@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import app as app_module
 from accounts import book_requests, core, notifications, store
+from watches import store as watch_store
 from accounts.permissions import direct_download_decision
 
 PASSWORD = "correct horse"
@@ -149,6 +150,9 @@ class AppAuthTestCase(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         store.configure(Path(self.tmp.name) / "users.db")
+        # Never this machine's data/watches.db.
+        self._watch_db = watch_store._db_path
+        watch_store.configure(Path(self.tmp.name) / "watches.db")
         core.login_throttle.reset()
         app_module.trusted_search_results.clear()
         self.app = app_module.app
@@ -185,6 +189,7 @@ class AppAuthTestCase(unittest.IsolatedAsyncioTestCase):
             p.stop()
         self.config_patch.stop()
         store.close()
+        watch_store.configure(self._watch_db)
         self.tmp.cleanup()
 
     def add_user(self, name, *, role="user", policy="approval"):
@@ -291,7 +296,7 @@ class AuthorizationTests(AppAuthTestCase):
         for method, path in [
             ("GET", "/api/users"), ("GET", "/api/auth/settings"), ("POST", "/update_settings"),
             ("GET", "/api/settings"), ("GET", "/mam/user_data"), ("POST", "/mam/buy_vip"),
-            ("POST", "/mam/buy_wedge"), ("POST", "/mam/buy_upload"), ("GET", "/api/watches"),
+            ("POST", "/mam/buy_wedge"), ("POST", "/mam/buy_upload"),
             ("POST", "/organize"), ("POST", "/calculate_hash"),
             ("GET", "/system/public_ip"), ("POST", "/api/requests/1/approve"),
             ("POST", "/hardcover/user-book/status"),
@@ -326,8 +331,16 @@ class AuthorizationTests(AppAuthTestCase):
             self.assertNotIn(secret, html)
         self.assertNotIn('id="settingsOffcanvas"', html)
         self.assertNotIn('id="mamAccordion"', html)
-        self.assertNotIn('id="watchesOffcanvas"', html)
         self.assertIn('id="requestsOffcanvas"', html)
+        # Their own watches, without the administrator's cost and category choices...
+        self.assertIn('id="watchesOffcanvas"', html)
+        self.assertNotIn('id="watch-cost-wedge"', html)
+        self.assertNotIn('id="watch-category"', html)
+        # ...unless the administrator turned user watches off.
+        self.app.config["WATCHES_ALLOW_USERS"] = False
+        with patch.object(app_module, "preload_hardcover_user_book_cache", AsyncMock()):
+            html = await (await client.get("/")).get_data(as_text=True)
+        self.assertNotIn('id="watchesOffcanvas"', html)
 
     async def test_page_for_administrators_keeps_settings(self):
         await self.sign_in("admin")
@@ -688,6 +701,88 @@ class PersonalNotificationTests(AppAuthTestCase):
             app_module.notify_download_finished({"title": "Admin Book", "added_by": ""})
             await asyncio.gather(*app_module._personal_notification_tasks)
         self.assertEqual([r.content.decode() for r in self.sent], ["'Free Book' finished downloading."])
+
+
+class PersonalWatchTests(AppAuthTestCase):
+    WATCH = {"name": "Klune", "query": "T J Klune", "cost": "ratio", "torrent_category": "secret"}
+
+    async def test_users_manage_only_their_own_watches(self):
+        admin = await self.sign_in("admin", self.app.test_client())
+        shared = await (await admin.post("/api/watches", json={"name": "Shared", "query": "x"}, headers=SAME_ORIGIN)).get_json()
+        self.add_user("kid")
+        client = await self.sign_in("kid")
+        created = await client.post("/api/watches", json=self.WATCH, headers=SAME_ORIGIN)
+        self.assertEqual(created.status_code, 201, await created.get_data(as_text=True))
+        mine = (await created.get_json())["watch"]
+        # How it pays and where it downloads aren't theirs to choose.
+        self.assertEqual((mine["cost"], mine["torrent_category"]), ("free", ""))
+        self.assertIsNotNone(mine["owner_id"])
+
+        listed = await (await client.get("/api/watches")).get_json()
+        self.assertEqual([w["name"] for w in listed["watches"]], ["Klune"])
+        self.assertFalse(listed["is_admin"])
+        shared_id = shared["watch"]["id"]
+        for method, path in (("PUT", f"/api/watches/{shared_id}"), ("DELETE", f"/api/watches/{shared_id}"),
+                             ("POST", f"/api/watches/{shared_id}/run"), ("GET", f"/api/watches/{shared_id}/events")):
+            with self.subTest(path=path, method=method):
+                response = await client.open(path, method=method, json={"name": "Mine now"}, headers=SAME_ORIGIN)
+                self.assertEqual(response.status_code, 404)
+        updated = await client.put(f"/api/watches/{mine['id']}", json={"cost": "wedge", "name": "K"}, headers=SAME_ORIGIN)
+        self.assertEqual((await updated.get_json())["watch"]["cost"], "free")
+
+        everyone = await (await admin.get("/api/watches")).get_json()
+        self.assertEqual(sorted((w["name"], w["owner_name"]) for w in everyone["watches"]), [("K", "kid"), ("Shared", "")])
+
+    async def test_ten_watches_each_and_the_switch(self):
+        self.add_user("kid")
+        client = await self.sign_in("kid")
+        for n in range(watch_store.MAX_WATCHES_PER_USER):
+            await client.post("/api/watches", json={"name": f"W{n}", "query": "q"}, headers=SAME_ORIGIN)
+        too_many = await client.post("/api/watches", json={"name": "One more", "query": "q"}, headers=SAME_ORIGIN)
+        self.assertEqual(too_many.status_code, 400)
+        self.app.config["WATCHES_ALLOW_USERS"] = False
+        self.assertEqual((await client.get("/api/watches")).status_code, 403)
+        admin = await self.sign_in("admin", self.app.test_client())
+        self.assertEqual((await admin.get("/api/watches")).status_code, 200)
+
+    async def test_guests_have_no_watches(self):
+        self.app.config["AUTH_GUEST_ENABLED"] = True
+        self.app.config["AUTH_GUEST_ALLOW_REQUESTS"] = True
+        self.assertEqual((await self.client.get("/api/watches")).status_code, 403)
+
+    async def test_what_a_users_watch_does_with_a_match(self):
+        kid = self.add_user("kid", policy="freeleech")
+        store.set_content_limits(kid["id"], {"hide_categories": ["46"]})
+        kid = store.get_user(kid["id"])
+        free = dict(mam_result(tid="401", free=1), is_free=True, category="41")
+        paid = dict(mam_result(tid="402"), is_free=False, category="41")
+        hidden = dict(mam_result(tid="403", free=1), is_free=True, category="46")
+        self.assertEqual([app_module.watch_owner_action(kid, i) for i in (free, paid, hidden)],
+                         ["download", "request", "hidden"])
+        approval = self.add_user("gran", policy="approval")
+        self.assertEqual(app_module.watch_owner_action(approval, free), "request")
+
+        async with self.app.app_context():
+            result = await app_module.watch_request(kid, paid, {"name": "Klune"})
+            again = await app_module.watch_request(kid, paid, {"name": "Klune"})
+        self.assertEqual((result["status"], again["status"]), ("requested", "exists"))
+        [item] = store.list_requests()
+        self.assertEqual((item["username"], item["torrent_id"]), ("kid", "402"))
+        self.assertIn("Klune", item["note"])
+
+    async def test_a_users_watch_downloads_to_their_locations_without_wedges(self):
+        kid = self.add_user("kid", policy="freeleech")
+        self.app.config["DESTINATION_PATHS"] = [{"path": "/kids", "default_main_cat": "", "default_torrent_category": ""}]
+        store.set_download_defaults(kid["id"], {"13": {"category": "kids", "destination": "/kids"}},
+                                    destinations=["/kids"])
+        kid = store.get_user(kid["id"])
+        async with self.app.app_context():
+            await app_module.watch_add_torrent(dict(mam_result(tid="401", free=1), download_link="https://mam.example/x"),
+                                               category="ignored", use_wedge=True, owner=kid)
+        payload = self.add_mock.await_args.args[0]
+        self.assertEqual((payload["category"], payload["custom_destination_path"], payload["added_by"]),
+                         ("kids", "/kids", "kid"))
+        self.assertFalse(payload["use_personal_freeleech"])
 
 
 class PersonalKindleTests(AppAuthTestCase):

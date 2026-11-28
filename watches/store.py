@@ -16,11 +16,12 @@ from typing import Any, Iterable
 
 SEARCH_FIELDS = ("title", "author", "series", "narrator")
 COSTS = ("free", "wedge", "ratio")
-EVENT_KINDS = {"baseline", "grabbed", "error"}
+EVENT_KINDS = {"baseline", "grabbed", "requested", "error"}
 
 MIN_INTERVAL_MINUTES = 30
 MAX_GRABS_PER_RUN_LIMIT = 10
 MAX_EVENTS_PER_WATCH = 200
+MAX_WATCHES_PER_USER = 10
 
 WATCH_DEFAULTS: dict[str, Any] = {
     "name": "",
@@ -122,6 +123,10 @@ def _get_conn() -> sqlite3.Connection:
             CREATE INDEX IF NOT EXISTS idx_watch_events_kind_ts ON watch_events(kind, ts);
             """
         )
+        # A user's own watch (accounts user id); NULL = an administrator's shared watch.
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(watches)").fetchall()}
+        if "owner_id" not in columns:
+            conn.execute("ALTER TABLE watches ADD COLUMN owner_id INTEGER")
         conn.commit()
         _conn = conn
         return conn
@@ -254,10 +259,20 @@ def _to_row(watch: dict) -> dict:
 
 
 # --------------------------------------------------------------------------- watches
-def list_watches() -> list[dict]:
+def list_watches(*, owner_id: int | None = None) -> list[dict]:
+    """Every watch, or only ``owner_id``'s own."""
+    sql, args = "SELECT * FROM watches", []
+    if owner_id is not None:
+        sql, args = sql + " WHERE owner_id = ?", [int(owner_id)]
     with _lock:
-        rows = _get_conn().execute("SELECT * FROM watches ORDER BY name COLLATE NOCASE, id").fetchall()
+        rows = _get_conn().execute(sql + " ORDER BY name COLLATE NOCASE, id", args).fetchall()
     return [_row_to_watch(row) for row in rows]
+
+
+def count_watches(owner_id: int) -> int:
+    with _lock:
+        row = _get_conn().execute("SELECT COUNT(*) AS n FROM watches WHERE owner_id = ?", (int(owner_id),)).fetchone()
+    return int(row["n"] or 0)
 
 
 def get_watch(watch_id: int) -> dict | None:
@@ -266,15 +281,16 @@ def get_watch(watch_id: int) -> dict | None:
     return _row_to_watch(row) if row else None
 
 
-def create_watch(data: dict) -> dict:
+def create_watch(data: dict, *, owner_id: int | None = None) -> dict:
+    """A new watch; ``owner_id`` makes it that user's own (it never comes from ``data``)."""
     row = _to_row(normalize_watch(data))
     now = utc_now_iso()
-    columns = list(row) + ["created_at", "updated_at"]
+    columns = list(row) + ["created_at", "updated_at", "owner_id"]
     with _lock:
         conn = _get_conn()
         cursor = conn.execute(
             f"INSERT INTO watches ({', '.join(columns)}) VALUES ({', '.join('?' for _ in columns)})",
-            [*row.values(), now, now],
+            [*row.values(), now, now, None if owner_id is None else int(owner_id)],
         )
         conn.commit()
         watch_id = cursor.lastrowid

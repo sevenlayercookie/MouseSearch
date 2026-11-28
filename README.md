@@ -591,7 +591,9 @@ Watches are built to protect your account first:
 - **Retries happen automatically.** Matches that can't be grabbed yet (per-run cap, limits, not free) are retried on later runs. If MAM refuses a request (auth, blocked, rate limited), the whole run stops.
 - **Preview** shows what a run would do without grabbing anything, and **History** lists each watch's grabs and errors. Grabs send the `watch_grabbed` webhook event.
 
-Watch data is stored in `DATA_PATH/watches.db`. The settings can also be set as environment variables: `WATCHES_ENABLED`, `WATCHES_ALLOW_WEDGES`, `WATCHES_WEDGE_RESERVE` (default `5`), `WATCHES_UNSAT_RESERVE` (default `10`), `WATCHES_MIN_RATIO` (default `2.0`), `WATCHES_DAILY_GRAB_LIMIT` (default `10`).
+**Users' own watches.** With sign-in on, users can create up to 10 watches of their own (turn this off with *Let users create their own watches*). They see and change only theirs; administrators see everyone's, with the owner's name. A user's watch downloads new freeleech matches their account may download, to the locations set for them and within the same limits; everything else becomes a book request for you to approve (requests don't count toward the daily grab limit, but do count toward the watch's per-run limit). Their watches never spend wedges or ratio, skip books their content limits hide, and stop if their account is disabled or deleted. They hear about matches in MouseSearch and through their personal notifications.
+
+Watch data is stored in `DATA_PATH/watches.db`. The settings can also be set as environment variables: `WATCHES_ENABLED`, `WATCHES_ALLOW_WEDGES`, `WATCHES_ALLOW_USERS` (default `true`), `WATCHES_WEDGE_RESERVE` (default `5`), `WATCHES_UNSAT_RESERVE` (default `10`), `WATCHES_MIN_RATIO` (default `2.0`), `WATCHES_DAILY_GRAB_LIMIT` (default `10`).
 
 ---
 
@@ -611,7 +613,7 @@ Each account has a role and, for users, a download setting. Everyone shares the 
 
 | Account | Can do |
 | --- | --- |
-| Administrator | Everything: settings, users, approvals, the MAM account panel, bonus-point purchases, watches |
+| Administrator | Everything: settings, users, approvals, the MAM account panel, bonus-point purchases, everyone's watches |
 | User: *download anything* | Search and download directly |
 | User: *freeleech only* | Download freeleech torrents directly; request anything else |
 | User: *request everything* | Search and send requests |

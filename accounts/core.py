@@ -129,6 +129,10 @@ ENDPOINT_CAPABILITIES: dict[str, str] = {
     "update_default_search_filters": CAP_BROWSE,
     # The account's own profile.
     "accounts.change_password": CAP_ACCOUNT,
+    # Watches: each route allows a user only their own (and checks WATCHES_ALLOW_USERS).
+    **{f"watches.{name}": CAP_ACCOUNT for name in (
+        "list_watches", "create_watch", "preview_unsaved_watch", "update_watch", "delete_watch",
+        "test_watch", "run_watch_now", "watch_events")},
     # Send to Kindle: the route sends to the person's own address (administrators: the shared one too).
     "kindle_send": CAP_STATUS,
     "accounts.update_profile": CAP_ACCOUNT,

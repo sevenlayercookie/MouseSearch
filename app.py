@@ -1202,6 +1202,7 @@ FALLBACK_CONFIG = {
     "WATCHES_UNSAT_RESERVE": 10,
     "WATCHES_MIN_RATIO": 2.0,
     "WATCHES_DAILY_GRAB_LIMIT": 10,
+    "WATCHES_ALLOW_USERS": True,
     "HARDCOVER_ENRICHMENT_ENABLED": True,
     "HARDCOVER_API_TOKEN": "",
     "HARDCOVER_API_URL": "https://api.hardcover.app/v1/graphql",
@@ -1902,6 +1903,7 @@ def load_config():
         "QBITTORRENT_VERIFY_WEBUI_CERTIFICATE",
         "WATCHES_ENABLED",
         "WATCHES_ALLOW_WEDGES",
+        "WATCHES_ALLOW_USERS",
         "KINDLE_ENABLED",
         "KINDLE_AUTO_SEND",
     ]:
@@ -6899,6 +6901,7 @@ async def update_settings():
         "AUTO_BUY_PERSONAL_FL_ON_DOWNLOAD_MIN_SIZE_ENABLED",
         "WATCHES_ENABLED",
         "WATCHES_ALLOW_WEDGES",
+        "WATCHES_ALLOW_USERS",
         "KINDLE_ENABLED",
         "KINDLE_AUTO_SEND",
     }
@@ -7941,11 +7944,59 @@ async def watch_client_mids() -> set[str] | None:
     return mids
 
 
-async def watch_add_torrent(item: dict, *, category: str, use_wedge: bool) -> dict:
+def watch_owner(user_id) -> dict | None:
+    try:
+        return account_store.get_user(user_id)
+    except Exception:
+        return None
+
+
+def watch_owner_action(owner: dict, item: dict) -> str | None:
+    """What a user's watch does with a match: download it, request it, or skip it ("hidden")."""
+    if content_blocked(owner, item):
+        return "hidden"
+    if item.get("is_free") and has_capability(owner, CAP_DOWNLOAD) and direct_download_decision(owner, is_free=True)[0]:
+        return "download"
+    if has_capability(owner, CAP_REQUEST):
+        return "request"
+    return None
+
+
+def watch_owner_search_params(owner: dict) -> dict:
+    hidden_flags = content_limits(owner)["hide_flags"]
+    if not hidden_flags:
+        return {}
+    return {"tor[browseFlags][]": [str(flag) for flag in hidden_flags], "tor[browseFlagsHideVsShow]": "0"}
+
+
+async def watch_request(owner: dict, item: dict, watch: dict) -> dict:
+    """A user's watch found a book they can't download: request it for them."""
+    torrent = trusted_torrent_snapshot(item, vip_active=bool(item.get("vip_freeleech")))
+    if not torrent["id"].isdigit():
+        return {"error": "MAM result without an id"}
+    if account_store.find_open_request(owner["id"], torrent["id"]):
+        return {"status": "exists"}
+    created = account_store.create_request(owner, {**torrent, "payload": torrent},
+                                           note=f"Found by their watch '{watch.get('name')}'.")
+    await broadcast_payload({"event": "book-request", "action": "created", "request_id": created["id"]}, admins=True)
+    await broadcast_toast(f"{owner['username']}'s watch requested '{created['title']}'.", "info", admins=True)
+    await announce_book_request("book_request", created)
+    return {"status": "requested", "request": created}
+
+
+async def watch_owner_notify(owner: dict, watch: dict, title: str, message: str) -> None:
+    await broadcast_toast(message, "success", user_ids={owner["id"]})
+    await account_notifications.notify_user(owner["id"], "watches", title=f"Watch: {watch.get('name')}",
+                                            message=message, data={"watch": watch.get("name"), "title": title})
+
+
+async def watch_add_torrent(item: dict, *, category: str, use_wedge: bool, owner: dict | None = None) -> dict:
+    owner_category, owner_destination = user_download_target(owner, item.get("main_cat")) if owner else ("", "")
     payload = {
         'torrent_url': item.get('download_link', ''),
         'download_link': item.get('download_link', ''),
-        'category': category or app.config.get("TORRENT_CLIENT_CATEGORY", ""),
+        'category': (owner_category or default_client_category(item.get("main_cat"))) if owner
+                    else (category or app.config.get("TORRENT_CLIENT_CATEGORY", "")),
         'id': str(item.get('id') or '0'),
         'author': item.get('author_info') or "Unknown",
         'title': item.get('title') or "Unknown",
@@ -7958,8 +8009,12 @@ async def watch_add_torrent(item: dict, *, category: str, use_wedge: bool) -> di
         'free': item.get('free', 0) or 0,
         'vip_freeleech': item.get('vip_freeleech', 0) or 0,
         'personal_freeleech': item.get('personal_freeleech', 0) or 0,
-        'use_personal_freeleech': bool(use_wedge),
+        'use_personal_freeleech': bool(use_wedge) and not owner,
     }
+    if owner:
+        payload['added_by'] = owner['username']
+        if owner_destination:
+            payload['custom_destination_path'] = owner_destination
     result, _status = await add_torrent_to_client(payload, allow_auto_personal_freeleech=False)
     return result
 
@@ -7969,6 +8024,11 @@ watch_runner.configure(
     account=watch_account_snapshot,
     client_mids=watch_client_mids,
     add=watch_add_torrent,
+    owner=watch_owner,
+    owner_action=watch_owner_action,
+    owner_search_params=watch_owner_search_params,
+    request=watch_request,
+    owner_notify=watch_owner_notify,
     notify=send_auto_task_webhook_notification,
     toast=broadcast_toast,
     logger=app.logger,

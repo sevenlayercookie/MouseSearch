@@ -7,11 +7,11 @@
     const API = `${(window.APP_BASE || '').replace(/\/+$/, '')}/api/watches`;
     const COST_LABELS = { free: 'freeleech only', wedge: 'freeleech or wedge', ratio: 'freeleech, wedge or ratio' };
     const ACTION_BADGES = {
-        grab: 'text-bg-success', waiting: 'text-bg-warning', baseline: 'text-bg-secondary',
+        grab: 'text-bg-success', request: 'text-bg-info', waiting: 'text-bg-warning', baseline: 'text-bg-secondary',
         have: 'text-bg-light', seen: 'text-bg-light', error: 'text-bg-danger',
     };
-    const EVENT_BADGES = { grabbed: 'text-bg-success', baseline: 'text-bg-secondary', error: 'text-bg-danger' };
-    const state = { watches: [], allowWedges: false, returnView: 'watches-list-view' };
+    const EVENT_BADGES = { grabbed: 'text-bg-success', requested: 'text-bg-info', baseline: 'text-bg-secondary', error: 'text-bg-danger' };
+    const state = { watches: [], allowWedges: false, isAdmin: window.IS_ADMIN !== false, returnView: 'watches-list-view' };
 
     const $ = (id) => document.getElementById(id);
 
@@ -71,9 +71,12 @@
             const data = await api();
             state.watches = data.watches || [];
             state.allowWedges = !!data.allow_wedges;
-            $('watches-status').innerHTML =
-                `Grabbed in the last 24h: <strong>${data.grabs_last_24h}</strong> of ${data.daily_limit} allowed` +
-                ` &middot; wedges ${data.allow_wedges ? 'allowed' : '<span class="text-body-secondary">off</span>'}`;
+            state.isAdmin = !!data.is_admin;
+            $('watches-status').innerHTML = state.isAdmin
+                ? `Grabbed in the last 24h: <strong>${data.grabs_last_24h}</strong> of ${data.daily_limit} allowed` +
+                  ` &middot; wedges ${data.allow_wedges ? 'allowed' : '<span class="text-body-secondary">off</span>'}`
+                : `You have <strong>${state.watches.length}</strong> of ${data.max_watches} watches.`;
+            $('watches-new').disabled = !state.isAdmin && state.watches.length >= data.max_watches;
             renderList();
         } catch (error) {
             $('watches-status').textContent = error.message;
@@ -81,8 +84,8 @@
     }
 
     function describe(watch) {
-        const parts = [`"${watch.query}"`, `in ${(watch.search_in || []).join('/')}`, COST_LABELS[watch.cost] || watch.cost,
-            `every ${watch.interval_minutes} min`];
+        const cost = watch.owner_id ? 'freeleech downloads, requests for the rest' : (COST_LABELS[watch.cost] || watch.cost);
+        const parts = [`"${watch.query}"`, `in ${(watch.search_in || []).join('/')}`, cost, `every ${watch.interval_minutes} min`];
         if (watch.title_regex) parts.push(`titles /${watch.title_regex}/`);
         return parts.join(' · ');
     }
@@ -97,7 +100,8 @@
             item.innerHTML = `
               <div class="d-flex justify-content-between align-items-start gap-2">
                 <div class="me-auto">
-                  <div class="fw-semibold">${escapeHtml(watch.name)}</div>
+                  <div class="fw-semibold">${escapeHtml(watch.name)}${state.isAdmin && watch.owner_id
+                      ? ` <span class="badge text-bg-light border fw-normal ms-1"><i class="bi bi-person me-1"></i>${escapeHtml(watch.owner_name)}</span>` : ''}</div>
                   <div class="small text-body-secondary">${escapeHtml(describe(watch))}</div>
                   <div class="small mt-1">
                     <span class="text-body-secondary">Last run ${escapeHtml(relativeTime(watch.last_run_at))}${watch.last_summary ? ':' : ''}</span>
@@ -134,11 +138,12 @@
         document.querySelectorAll('.watch-search-in').forEach((cb) => { cb.checked = fields.has(cb.value); });
         $('watch-main-cat').value = (source.main_cat || [])[0] || '';
         $('watch-language').value = (source.language_ids || [])[0] || '';
-        (document.querySelector(`input[name="watch-cost"][value="${source.cost}"]`) || $('watch-cost-free')).checked = true;
+        const costRadio = document.querySelector(`input[name="watch-cost"][value="${source.cost}"]`) || $('watch-cost-free');
+        if (costRadio) costRadio.checked = true;
         $('watch-interval').value = source.interval_minutes;
         $('watch-max-grabs').value = source.max_grabs_per_run;
         $('watch-title-regex').value = source.title_regex || '';
-        $('watch-category').value = source.torrent_category || '';
+        if ($('watch-category')) $('watch-category').value = source.torrent_category || '';
         $('watch-grab-existing').checked = !!source.grab_existing;
         $('watch-enabled').checked = !!source.enabled;
         $('watch-delete').classList.toggle('d-none', !watch);
@@ -148,6 +153,7 @@
     }
 
     function updateWedgeNote() {
+        if (!$('watch-wedges-off-note')) return;
         const cost = document.querySelector('input[name="watch-cost"]:checked')?.value || 'free';
         const show = !state.allowWedges && cost !== 'free';
         $('watch-wedges-off-note').classList.toggle('d-none', !show);
@@ -167,7 +173,7 @@
             interval_minutes: $('watch-interval').value,
             max_grabs_per_run: $('watch-max-grabs').value,
             title_regex: $('watch-title-regex').value.trim(),
-            torrent_category: $('watch-category').value.trim(),
+            torrent_category: ($('watch-category')?.value || '').trim(),
             grab_existing: $('watch-grab-existing').checked,
             enabled: $('watch-enabled').checked,
         };
@@ -334,7 +340,9 @@
                     runAction(`/${watch.id}/test`, {}, button, '', `Preview: ${watch.name}`, 'watches-list-view');
                     break;
                 case 'run':
-                    if (window.confirm(`Run "${watch.name}" now? Matches that pass your limits will be sent to your client.`)) {
+                    if (window.confirm(state.isAdmin && !watch.owner_id
+                        ? `Run "${watch.name}" now? Matches that pass your limits will be sent to your client.`
+                        : `Run "${watch.name}" now? New matches will be downloaded or requested.`)) {
                         runAction(`/${watch.id}/run`, {}, button, '', `Run: ${watch.name}`, 'watches-list-view');
                     }
                     break;

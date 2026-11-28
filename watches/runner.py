@@ -17,6 +17,11 @@ Matches that cannot be grabbed yet (cap, limits, not free) are not marked
 seen, so a later run retries them. The first run of a new watch only records
 what already exists (baseline) unless the watch opts in to grabbing it.
 
+A user's own watch (``owner_id``) acts for that user: freeleech matches their
+account may download are downloaded (to their own locations, within the same
+budget), everything else becomes a book request for an administrator, and
+books their content limits hide are skipped. It never spends wedges or ratio.
+
 The runner never imports ``app``; ``app.py`` injects what it needs through
 ``configure(...)``. Tests inject fakes.
 """
@@ -47,6 +52,7 @@ SETTING_DEFAULTS = {
     "WATCHES_UNSAT_RESERVE": 10,
     "WATCHES_MIN_RATIO": 2.0,
     "WATCHES_DAILY_GRAB_LIMIT": 10,
+    "WATCHES_ALLOW_USERS": True,
 }
 
 
@@ -58,7 +64,13 @@ deps = SimpleNamespace(
     search=None,        # async (params: dict) -> list[dict]  (items carry download_link, size_gb, ...)
     account=None,       # async () -> dict | None  (see Budget.from_account)
     client_mids=None,   # async () -> set[str] | None  (MAM ids already in the torrent client)
-    add=None,           # async (item: dict, *, category: str, use_wedge: bool) -> dict
+    add=None,           # async (item: dict, *, category: str, use_wedge: bool, owner: dict | None) -> dict
+    # A user's own watches (see the module docstring):
+    owner=lambda _id: None,           # (user_id) -> account dict | None
+    owner_action=lambda _o, _i: None,  # (owner, item) -> "download" | "request" | "hidden" | None
+    owner_search_params=lambda _o: {},  # (owner) -> extra MAM params (their content limits)
+    request=None,       # async (owner, item, watch) -> dict ({"error": ...} on failure)
+    owner_notify=_noop_async,  # async (owner, watch, title, message)
     notify=_noop_async,  # async (event, success, **details)
     toast=_noop_async,   # async (message, category)
     logger=logger,
@@ -221,6 +233,8 @@ def _status_code(exc: BaseException) -> int | None:
 def summarize(summary: dict) -> str:
     verb = "would grab" if summary["dry_run"] else "grabbed"
     parts = [f"found {summary['found']}", f"new {summary['new']}", f"{verb} {summary['grabbed']}"]
+    if summary.get("requested"):
+        parts.append(f"{'would request' if summary['dry_run'] else 'requested'} {summary['requested']}")
     if summary["deferred"]:
         parts.append(f"waiting {summary['deferred']}")
     if summary["baseline"]:
@@ -243,7 +257,7 @@ async def run_watch(watch: dict, *, dry_run: bool, budget: Budget, client_mids: 
     baseline = not watch.get("baseline_done") and not watch.get("grab_existing")
     summary: dict[str, Any] = {
         "watch_id": watch_id, "name": watch.get("name"), "dry_run": dry_run, "baseline_run": baseline,
-        "found": 0, "new": 0, "grabbed": 0, "deferred": 0, "baseline": 0, "errors": 0,
+        "found": 0, "new": 0, "grabbed": 0, "requested": 0, "deferred": 0, "baseline": 0, "errors": 0,
         "error": None, "items": [],
     }
 
@@ -253,8 +267,19 @@ async def run_watch(watch: dict, *, dry_run: bool, budget: Budget, client_mids: 
             store.record_run(watch_id, summary=summary["summary_text"], searched=searched)
         return summary
 
+    owner = None
+    if watch.get("owner_id"):
+        owner = deps.owner(watch["owner_id"])
+        if not owner or not owner.get("enabled", True):
+            summary["error"] = "the account this watch belongs to no longer exists or is disabled"
+            summary["errors"] += 1
+            return finish(searched=False)
+
+    params = build_search_params(watch)
+    if owner:
+        params.update(deps.owner_search_params(owner) or {})
     try:
-        results = list(await deps.search(build_search_params(watch)) or [])
+        results = list(await deps.search(params) or [])
     except Exception as exc:
         code = _status_code(exc)
         message = f"search failed: {exc}" if str(exc) else f"search failed ({exc.__class__.__name__})"
@@ -297,16 +322,59 @@ async def run_watch(watch: dict, *, dry_run: bool, budget: Budget, client_mids: 
             newly_seen.append((mam_id, title))
             continue
 
+        action = deps.owner_action(owner, item) if owner else None
+        if owner and action == "hidden":
+            summary["items"].pop()  # not shown: their content limits hide it
+            summary["new"] -= 1
+            newly_seen.append((mam_id, title))
+            continue
+
         if baseline:
             entry["action"], entry["detail"] = "baseline", "existed when the watch was created"
             summary["baseline"] += 1
             newly_seen.append((mam_id, title))
             continue
 
+        if owner and action != "download":
+            if action != "request":
+                entry["action"], entry["detail"] = "seen", "this account can't download or request it"
+                newly_seen.append((mam_id, title))
+                continue
+            if attempts >= cap:
+                entry["action"], entry["detail"] = "waiting", "per-run limit reached"
+                summary["deferred"] += 1
+                continue
+            attempts += 1
+            if dry_run:
+                entry["action"], entry["detail"] = "request", "would request it for approval"
+                summary["requested"] += 1
+                continue
+            try:
+                result = await deps.request(owner, item, watch) or {}
+            except Exception as exc:
+                result = {"error": str(exc) or exc.__class__.__name__}
+            if result.get("error"):
+                entry["action"], entry["detail"] = "error", result["error"]
+                summary["errors"] += 1
+                store.log_event(watch_id, "error", mam_id=mam_id, title=title, detail=result["error"])
+                continue
+            entry["action"], entry["detail"] = "request", "requested for approval"
+            summary["requested"] += 1
+            store.mark_seen(watch_id, [(mam_id, title)])
+            store.log_event(watch_id, "requested", mam_id=mam_id, title=title, detail="sent to Book requests")
+            log.info(f"[WATCH] '{watch['name']}' ({owner.get('username')}) requested {mam_id} '{title}'")
+            try:
+                await deps.owner_notify(owner, watch, title, f"Your watch '{watch['name']}' found '{title}' and requested it.")
+            except Exception as exc:  # pragma: no cover
+                log.warning(f"[WATCH] notification failed: {exc}")
+            continue
+
         blocker = "per-run limit reached" if attempts >= cap else budget.blocker()
-        payment = None if blocker else budget.payment_for(item, watch.get("cost") or "free")
+        # A user's watch only ever downloads freeleech (owner_action checked it's free).
+        cost_policy = "free" if owner else (watch.get("cost") or "free")
+        payment = None if blocker else budget.payment_for(item, cost_policy)
         if blocker or payment is None:
-            entry["action"], entry["detail"] = "waiting", blocker or not_allowed_reason(watch.get("cost") or "free")
+            entry["action"], entry["detail"] = "waiting", blocker or not_allowed_reason(cost_policy)
             summary["deferred"] += 1
             continue
 
@@ -318,7 +386,10 @@ async def run_watch(watch: dict, *, dry_run: bool, budget: Budget, client_mids: 
             continue
 
         try:
-            result = await deps.add(item, category=watch.get("torrent_category") or "", use_wedge=payment == "wedge")
+            if owner:
+                result = await deps.add(item, category="", use_wedge=False, owner=owner)
+            else:
+                result = await deps.add(item, category=watch.get("torrent_category") or "", use_wedge=payment == "wedge")
         except Exception as exc:
             result = {"error": str(exc) or exc.__class__.__name__}
         result = result or {}
@@ -339,7 +410,10 @@ async def run_watch(watch: dict, *, dry_run: bool, budget: Budget, client_mids: 
         try:
             await deps.notify("watch_grabbed", True, task="watch", watch=watch["name"], title=title,
                               mid=mam_id, message=f"paid with: {payment}")
-            await deps.toast(f"Watch '{watch['name']}' grabbed: {title}", "success")
+            if owner:
+                await deps.owner_notify(owner, watch, title, f"Your watch '{watch['name']}' found '{title}' and is downloading it.")
+            else:
+                await deps.toast(f"Watch '{watch['name']}' grabbed: {title}", "success")
         except Exception as exc:  # pragma: no cover - notifications must never break a run
             log.warning(f"[WATCH] notification failed: {exc}")
 

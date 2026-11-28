@@ -421,5 +421,89 @@ class RunnerTests(ConfigMixin, StoreTestCase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await runner.run_all_watches(), [])
 
 
+class OwnerWatchTests(ConfigMixin, StoreTestCase, unittest.IsolatedAsyncioTestCase):
+    """A user's own watch: downloads what they may, requests the rest, never spends wedges."""
+
+    def setUp(self):
+        super().setUp()
+        self.mam = FakeMam()
+        self.owner = {"id": 7, "username": "kid", "enabled": True}
+        self.added, self.requested, self.told, self.params = [], [], [], []
+
+        async def search(params):
+            self.params.append(params)
+            return await self.mam.search(params)
+
+        async def add(item, *, category, use_wedge, owner=None):
+            self.added.append((str(item["id"]), use_wedge, owner and owner["username"]))
+            return {"message": "added"}
+
+        async def request(owner, item, watch):
+            self.requested.append(str(item["id"]))
+            return {"status": "requested"}
+
+        async def owner_notify(owner, watch, title, message):
+            self.told.append(message)
+
+        def owner_action(owner, item):
+            if item["title"].startswith("Hidden"):
+                return "hidden"
+            return "download" if item["is_free"] else "request"
+
+        runner.configure(search=search, account=self.mam.account, client_mids=self.mam.client_mids, add=add,
+                         notify=self.mam.notify, request=request, owner_notify=owner_notify,
+                         owner=lambda user_id: self.owner if user_id == 7 else None, owner_action=owner_action,
+                         owner_search_params=lambda owner: {"tor[browseFlags][]": ["16"]})
+        self.set_config(WATCHES_ALLOW_WEDGES=True)
+
+    def make_watch(self, **fields):
+        return store.create_watch({"name": "Kid", "query": "q", "grab_existing": True, "cost": "wedge", **fields},
+                                  owner_id=7)
+
+    async def test_downloads_free_books_and_requests_the_rest(self):
+        self.mam.results["q"] = [mam_item(1, free=1), mam_item(2), mam_item(3, "Hidden book", free=1)]
+        watch = self.make_watch(max_grabs_per_run=5)
+        summary = await runner.run_single(store.get_watch(watch["id"]), dry_run=False)
+        self.assertEqual(self.added, [("1", False, "kid")])  # never a wedge, though the watch said "wedge"
+        self.assertEqual(self.requested, ["2"])
+        self.assertEqual([i["id"] for i in summary["items"]], ["1", "2"])  # the hidden one isn't shown
+        self.assertEqual(self.params[0]["tor[browseFlags][]"], ["16"])
+        self.assertEqual(len(self.told), 2)
+        self.assertEqual({e["kind"] for e in store.events_for(watch["id"])}, {"grabbed", "requested"})
+        # Everything was handled: nothing again next run, and requests don't use the daily download budget.
+        self.assertEqual(store.seen_ids(watch["id"]), {"1", "2", "3"})
+        self.assertEqual(store.grabs_since(24), 1)
+
+    async def test_requests_count_toward_the_per_run_cap(self):
+        self.mam.results["q"] = [mam_item(1), mam_item(2), mam_item(3)]
+        watch = self.make_watch(max_grabs_per_run=2)
+        summary = await runner.run_single(store.get_watch(watch["id"]), dry_run=False)
+        self.assertEqual(self.requested, ["1", "2"])
+        self.assertEqual(summary["deferred"], 1)
+
+    async def test_preview_requests_nothing(self):
+        self.mam.results["q"] = [mam_item(1), mam_item(2, free=1)]
+        watch = self.make_watch()
+        summary = await runner.run_single(store.get_watch(watch["id"]), dry_run=True)
+        self.assertEqual((self.added, self.requested), ([], []))
+        self.assertEqual([i["action"] for i in summary["items"]], ["request", "grab"])
+
+    async def test_a_deleted_or_disabled_owner_stops_the_watch(self):
+        watch = store.create_watch({"name": "Gone", "query": "q"}, owner_id=99)
+        summary = await runner.run_single(store.get_watch(watch["id"]), dry_run=False)
+        self.assertIn("no longer exists", summary["error"])
+        self.assertEqual(self.params, [])
+        self.owner["enabled"] = False
+        summary = await runner.run_single(store.get_watch(self.make_watch()["id"]), dry_run=False)
+        self.assertIn("disabled", summary["error"])
+
+    def test_owners_and_counts(self):
+        store.create_watch({"name": "Shared", "query": "q"})
+        self.make_watch()
+        self.assertEqual([w["name"] for w in store.list_watches(owner_id=7)], ["Kid"])
+        self.assertEqual(len(store.list_watches()), 2)
+        self.assertEqual(store.count_watches(7), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

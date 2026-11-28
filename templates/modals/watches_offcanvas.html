@@ -13,8 +13,13 @@
     <!-- LIST -->
     <div id="watches-list-view" class="watches-view">
       <div class="small text-body-secondary mb-2">
+        {% if IS_ADMIN %}
         Saved searches that are checked on a schedule. New matches are sent to your client within the limits set
         under Settings &rarr; Watches. The first run of a new watch only records what already exists.
+        {% else %}
+        Saved searches that are checked on a schedule. New freeleech books you're allowed to download are downloaded
+        for you; anything else is requested for approval. The first run of a new watch only records what already exists.
+        {% endif %}
       </div>
       <div id="watches-status" class="small mb-3"></div>
       <div class="d-flex gap-2 mb-3">
@@ -72,6 +77,7 @@
           </div>
         </div>
 
+        {% if IS_ADMIN %}
         <div class="mb-3">
           <div class="small text-body-secondary mb-1">What may a grab cost?</div>
           <div class="form-check">
@@ -93,6 +99,7 @@
             <span class="watch-ratio-only d-none">or ratio</span> torrents.
           </div>
         </div>
+        {% endif %}
 
         <div class="row g-2 mb-3">
           <div class="col-6">
@@ -100,7 +107,7 @@
             <input type="number" class="form-control form-control-sm" id="watch-interval" min="30" step="5">
           </div>
           <div class="col-6">
-            <label class="small text-body-secondary" for="watch-max-grabs">Max grabs per run</label>
+            <label class="small text-body-secondary" for="watch-max-grabs">{{ 'Max grabs per run' if IS_ADMIN else 'Max books per run' }}</label>
             <input type="number" class="form-control form-control-sm" id="watch-max-grabs" min="1" max="10">
           </div>
         </div>
@@ -112,9 +119,11 @@
               expression, case-insensitive)</label>
             <input type="text" class="form-control form-control-sm mb-2" id="watch-title-regex"
               placeholder="e.g. book (1[0-9]|[2-9][0-9])">
+            {% if IS_ADMIN %}
             <label class="small text-body-secondary" for="watch-category">Client category (optional)</label>
             <input type="text" class="form-control form-control-sm mb-2" id="watch-category"
               placeholder="Uses your default category when blank">
+            {% endif %}
             <div class="form-check">
               <input class="form-check-input" type="checkbox" id="watch-grab-existing">
               <label class="form-check-label" for="watch-grab-existing">Also grab matches that already exist
