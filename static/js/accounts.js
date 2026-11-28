@@ -462,6 +462,39 @@
 
     let requestFilter = 'pending';
     let requestsCache = [];
+    // Administrators pick the torrent-client category when approving.
+    let clientCategories = null;  // null = not loaded yet; [] = none / unavailable
+    const chosenCategories = {};  // request id -> category, kept across re-renders
+
+    async function loadClientCategories() {
+        if (!isAdmin || clientCategories !== null) return;
+        try {
+            const data = await api('/client/categories');
+            clientCategories = Object.values(data || {}).map((c) => c && c.name).filter(Boolean).sort((a, b) => a.localeCompare(b));
+        } catch (error) {
+            clientCategories = [];
+        }
+    }
+
+    function defaultCategoryFor(item) {
+        return (typeof window.getPreferredClientCategoryForMainCat === 'function'
+            && window.getPreferredClientCategoryForMainCat(item.main_cat)) || '';
+    }
+
+    function categoryPicker(item) {
+        if (!clientCategories || !clientCategories.length) return '';
+        const fallback = defaultCategoryFor(item);
+        const chosen = item.id in chosenCategories ? chosenCategories[item.id] : fallback;
+        const names = clientCategories.includes(chosen) || !chosen ? clientCategories : [chosen, ...clientCategories];
+        return `
+            <div class="form-floating mt-2 request-category">
+              <select class="form-select form-select-sm" id="request-category-${item.id}" data-request-category="${item.id}">
+                <option value="">Default${fallback ? ` (${escapeHtml(fallback)})` : ''}</option>
+                ${names.map((name) => `<option value="${escapeHtml(name)}" ${name === chosen ? 'selected' : ''}>${escapeHtml(name)}</option>`).join('')}
+              </select>
+              <label for="request-category-${item.id}">Download to category</label>
+            </div>`;
+    }
 
     function downloadBadge(info) {
         if (!info) return '';
@@ -493,7 +526,7 @@
             let actions = '';
             if (item.status === 'pending') {
                 if (isAdmin) {
-                    actions = `
+                    actions = `${categoryPicker(item)}
                         <div class="d-flex flex-wrap gap-2 mt-2">
                           <button type="button" class="btn btn-sm btn-success" data-request-action="approve" data-id="${item.id}">
                             <i class="bi bi-check-lg me-1"></i>Approve &amp; download</button>
@@ -534,6 +567,7 @@
         try {
             const query = requestFilter ? `?status=${encodeURIComponent(requestFilter)}` : '';
             const data = await api(`/api/requests${query}`);
+            await loadClientCategories();
             requestsCache = data.requests || [];
             updatePendingBadge(data.pending_count);
             const hashes = requestsCache.filter((r) => r.status === 'approved' && r.torrent_hash).map((r) => r.torrent_hash);
@@ -558,9 +592,11 @@
         let path = `/api/requests/${id}/${action}`;
         let method = 'POST';
         const body = {};
-        if (action === 'approve-wedge') {
+        if (action === 'approve' || action === 'approve-wedge') {
             path = `/api/requests/${id}/approve`;
-            body.use_personal_freeleech = true;
+            body.use_personal_freeleech = action === 'approve-wedge';
+            const picker = $(`request-category-${id}`);
+            if (picker) body.category = picker.value;
         } else if (action === 'reject') {
             const note = window.prompt('Reason for declining (optional, shown to the requester):', '');
             if (note === null) return;
@@ -608,6 +644,10 @@
             }
             const button = event.target.closest('[data-request-action]');
             if (button) handleRequestAction(button);
+        });
+        $('requests-list')?.addEventListener('change', (event) => {
+            const picker = event.target.closest('[data-request-category]');
+            if (picker) chosenCategories[picker.dataset.requestCategory] = picker.value;
         });
         window.addEventListener('mousesearch:event', (event) => {
             const data = event.detail || {};

@@ -5231,8 +5231,21 @@ async def add_torrent_for_member(incoming: dict, account: dict) -> tuple[dict, i
     return result, status_code
 
 
+def default_client_category(main_cat) -> str:
+    """The torrent-client category a download of this MAM main category goes to by default."""
+    for rule in app.config.get("TYPE_SPECIFIC_TORRENT_CATEGORIES") or []:
+        if isinstance(rule, dict) and str(rule.get("default_main_cat") or "") == str(main_cat or ""):
+            category = str(rule.get("default_torrent_category") or "").strip()
+            if category:
+                return category
+    return str(app.config.get("TORRENT_CLIENT_CATEGORY") or "").strip()
+
+
 async def download_requested_torrent(item: dict, *, approver: dict, use_personal_freeleech: bool, category: str):
-    """Approving a book request: download it as the approving administrator would."""
+    """Approving a book request: download it as the approving administrator would.
+
+    ``category`` is the administrator's choice; blank means the default for the book's type.
+    """
     torrent = await lookup_mam_torrent(item["torrent_id"]) or dict(item.get("payload") or {})
     if not torrent.get("download_link"):
         return {"error": "MouseSearch couldn't confirm this torrent with MyAnonaMouse anymore."}, 502
@@ -5241,8 +5254,7 @@ async def download_requested_torrent(item: dict, *, approver: dict, use_personal
     payload["use_personal_freeleech"] = use_personal_freeleech
     payload["added_by"] = item.get("username") or ""
     payload["approved_by"] = approver.get("username") or ""
-    if category:
-        payload["category"] = category
+    payload["category"] = str(category or "").strip()[:200] or default_client_category(item.get("main_cat"))
     return await add_torrent_to_client(payload)
 
 

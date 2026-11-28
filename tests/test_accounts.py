@@ -472,6 +472,21 @@ class BookRequestTests(AppAuthTestCase):
         self.assertEqual(twice.status_code, 409)
         self.assertEqual(self.add_mock.await_count, 1)
 
+    async def test_approval_category_choice_or_type_default(self):
+        self.app.config["TORRENT_CLIENT_CATEGORY"] = "books"
+        self.app.config["TYPE_SPECIFIC_TORRENT_CATEGORIES"] = [
+            {"default_main_cat": "13", "default_torrent_category": "audiobooks"},
+        ]
+        admin = await self.sign_in("admin", self.app.test_client())
+        first = await self.create()  # mam_result's main_cat is 13 (audiobooks)
+        await admin.post(f"/api/requests/{first['id']}/approve", json={}, headers=SAME_ORIGIN)
+        self.assertEqual(self.add_mock.await_args.args[0]["category"], "audiobooks")
+
+        store.update_request(first["id"], status="cancelled")
+        second = await self.create()
+        await admin.post(f"/api/requests/{second['id']}/approve", json={"category": "kids"}, headers=SAME_ORIGIN)
+        self.assertEqual(self.add_mock.await_args.args[0]["category"], "kids")
+
     async def test_failed_download_leaves_request_pending(self):
         item = await self.create()
         self.add_mock.return_value = ({"status": "insufficient_buffer", "message": "Insufficient buffer"}, 400)
