@@ -622,6 +622,8 @@ MAM download links work without signing in to MAM, so search results only includ
 
 Only administrators choose where downloads go. Users and guests don't see the category picker or the path fields: their direct downloads use the default category for the book's type and your configured destination and path template, and for requests you pick the category and path when approving. To send one person's books somewhere else (say, a child's own Audiobookshelf library), open their account under **Settings → Users** and set **Where their downloads go**: a torrent-client category and destination for each type of book. Their direct downloads use it, and approving their requests starts from it.
 
+**Content limits** in the same place hide books from one person: choose MyAnonaMouse content flags (crude language, violence, some or explicit sexual content) and categories. MouseSearch asks MAM to leave flagged books out of their searches, drops anything in a hidden category, refuses those books if they try to download or request them anyway, and turns off search suggestions for them. Flags are only as good as uploaders' tagging.
+
 ### Profiles and preferences
 
 With sign-in on, everyone's display choices are their own and follow them to any device: sort order, the details shown on result cards, default search filters, light/dark theme and haptics. **Profile & preferences** in the account menu sets a display name, a profile picture (shown on the account menu; cropped to a square and shrunk in the browser before upload, which also drops photo metadata such as location) and the theme and haptics. Administrators see everyone's pictures in **Settings → Users** and can remove them.

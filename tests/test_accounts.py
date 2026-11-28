@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from datetime import timedelta
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import app as app_module
 from accounts import book_requests, core, store
@@ -532,6 +532,81 @@ class DownloadTargetTests(AppAuthTestCase):
         payload = self.add_mock.await_args.args[0]
         self.assertNotIn("custom_destination_path", payload)
         self.assertEqual(payload["category"], "audiobooks")
+
+
+class ContentLimitTests(AppAuthTestCase):
+    async def limited_kid(self, limits, policy="unrestricted"):
+        kid = self.add_user("kid", policy=policy)
+        admin = await self.sign_in("admin", self.app.test_client())
+        response = await admin.put(f"/api/users/{kid['id']}/content-limits", headers=SAME_ORIGIN,
+                                   json={"content_limits": limits})
+        self.assertEqual(response.status_code, 200)
+        return kid, await self.sign_in("kid")
+
+    async def search(self, client, query="dune", **args):
+        mam = MagicMock()
+        mam.raise_for_status = MagicMock()
+        mam.json = MagicMock(return_value={"data": [
+            dict(mam_result(tid="301", title="Gentle Book"), category="44", browseflags=0),
+            dict(mam_result(tid="302", title="Romance Book"), category="46", browseflags=0),
+            dict(mam_result(tid="303", title="Steamy Book"), category="41", browseflags=16),
+        ]})
+        request_mam = AsyncMock(return_value=mam)
+        with patch.object(app_module, "login_mam", AsyncMock(return_value=True)), \
+                patch.object(app_module, "ensure_mam_session_cookie", AsyncMock(return_value=True)), \
+                patch.object(app_module, "request_mam", request_mam):
+            page = await (await client.get("/mam/search", query_string={"query": query, **args})).get_data(as_text=True)
+        return page, request_mam.await_args.kwargs["params"]
+
+    async def test_admin_sets_limits_and_users_cant(self):
+        kid, client = await self.limited_kid({"hide_flags": [16, 99], "hide_categories": ["46", "x"]})
+        self.assertEqual(store.get_user(kid["id"])["content_limits"], {"hide_flags": [16], "hide_categories": ["46"]})
+        response = await client.put(f"/api/users/{kid['id']}/content-limits", headers=SAME_ORIGIN,
+                                    json={"content_limits": {}})
+        self.assertEqual(response.status_code, 403)
+
+    async def test_searches_leave_limited_books_out(self):
+        _, client = await self.limited_kid({"hide_flags": [8, 16], "hide_categories": ["46"]})
+        page, params = await self.search(client, flag_ids="2", flags_mode="0")
+        # MAM is asked to leave flagged books out, along with the user's own exclusions...
+        self.assertEqual(params["tor[browseFlags][]"], ["2", "8", "16"])
+        self.assertEqual(params["tor[browseFlagsHideVsShow]"], "0")
+        # ...and anything that comes back anyway is dropped.
+        self.assertIn("Gentle Book", page)
+        self.assertNotIn("Romance Book", page)
+        self.assertNotIn("Steamy Book", page)
+        # A search that *requires* flags can't be combined with hiding them.
+        _, params = await self.search(client, flag_ids="64", flags_mode="1")
+        self.assertEqual((params["tor[browseFlags][]"], params["tor[browseFlagsHideVsShow]"]), (["8", "16"], "0"))
+
+    async def test_unlimited_accounts_are_unchanged(self):
+        self.add_user("kid", policy="unrestricted")
+        client = await self.sign_in("kid")
+        page, params = await self.search(client)
+        self.assertNotIn("tor[browseFlags][]", params)
+        self.assertIn("Steamy Book", page)
+
+    async def test_limited_books_cant_be_downloaded_or_requested(self):
+        _, client = await self.limited_kid({"hide_categories": ["46"], "hide_flags": [16]})
+        self.remember(tid="302")
+        app_module.trusted_search_results["302"]["torrent"]["category"] = "46"
+        self.remember(tid="303")
+        app_module.trusted_search_results["303"]["torrent"]["browseflags"] = 16
+        for tid in ("302", "303"):
+            with self.subTest(tid=tid):
+                download = await client.post("/client/add", json={"id": tid}, headers=SAME_ORIGIN)
+                self.assertEqual(download.status_code, 403)
+                request = await client.post("/api/requests", json={"id": tid}, headers=SAME_ORIGIN)
+                self.assertEqual(request.status_code, 403)
+        self.add_mock.assert_not_awaited()
+        self.assertEqual(store.list_requests(), [])
+
+    async def test_no_suggestions_for_limited_accounts(self):
+        _, client = await self.limited_kid({"hide_flags": [16]})
+        with patch.object(app_module, "ensure_mam_session_cookie", AsyncMock(return_value=True)) as cookie:
+            response = await client.get("/mam/autosuggest?q=dune")
+        self.assertEqual(await response.get_json(), [])
+        cookie.assert_not_awaited()
 
 
 class PersonalKindleTests(AppAuthTestCase):

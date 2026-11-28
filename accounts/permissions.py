@@ -82,6 +82,43 @@ def guest_capabilities(guest: dict) -> set[str]:
     return caps
 
 
+# MAM content flags (browseflags bits) an administrator can hide from a user.
+CONTENT_FLAGS = {2: "Crude language", 4: "Violence", 8: "Some explicit sexual content", 16: "Explicit sexual content"}
+
+
+def content_limits(user: dict | None) -> dict:
+    """``{"hide_flags": [...], "hide_categories": [...]}`` an administrator set for this user."""
+    limits = (user or {}).get("content_limits") or {}
+    return {
+        "hide_flags": sorted({int(f) for f in limits.get("hide_flags") or [] if str(f).isdigit() and int(f) in CONTENT_FLAGS}),
+        "hide_categories": sorted({str(c) for c in limits.get("hide_categories") or [] if str(c).isdigit()}, key=int),
+    }
+
+
+def has_content_limits(user: dict | None) -> bool:
+    limits = content_limits(user)
+    return bool(limits["hide_flags"] or limits["hide_categories"])
+
+
+def content_blocked(user: dict | None, torrent: dict | None) -> bool:
+    """Whether a MAM result is hidden from this user by their content limits.
+
+    Uses the result's ``category`` id and ``browseflags`` bits; a result without
+    flags can only be judged by category (searches also ask MAM to leave flagged
+    books out).
+    """
+    limits = content_limits(user)
+    if not (limits["hide_flags"] or limits["hide_categories"]) or not torrent:
+        return False
+    if str(torrent.get("category") or "").strip() in limits["hide_categories"]:
+        return True
+    try:
+        flags = int(torrent.get("browseflags") or 0)
+    except (TypeError, ValueError):
+        flags = 0
+    return any(flags & bit for bit in limits["hide_flags"])
+
+
 def has_capability(user: dict | None, capability: str) -> bool:
     return capability in account_capabilities(user)
 

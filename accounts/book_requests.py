@@ -13,7 +13,7 @@ from typing import Any, Awaitable, Callable
 from quart import Blueprint, current_app, jsonify, request
 
 from . import core, store
-from .permissions import CAP_ADMIN, has_capability
+from .permissions import CAP_ADMIN, content_blocked, has_capability
 
 book_requests_bp = Blueprint("book_requests", __name__, url_prefix="/api/requests")
 
@@ -130,6 +130,8 @@ async def create_request():
     torrent = await lookup(torrent_id) if lookup else None
     if torrent is None:
         return _error("MouseSearch couldn't confirm that torrent with MyAnonaMouse. Search for it again and retry.", 502)
+    if content_blocked(account, torrent):
+        return _error("This book isn't available to your account.", 403)
 
     item = store.create_request(account, {**torrent, "payload": torrent}, note=str(data.get("note") or ""))
     current_app.logger.info(f"[REQUESTS] {account['username']} requested torrent {torrent_id} ('{item['title']}')")

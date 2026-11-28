@@ -91,6 +91,24 @@
           <div id="user-edit-targets" class="small"></div>
         </details>
 
+        <details class="border rounded p-2 mb-3" id="user-edit-limits-section">
+          <summary class="small fw-semibold">Content limits</summary>
+          <p class="small text-body-secondary mt-2 mb-2">
+            Books with these MyAnonaMouse content flags or in these categories are left out of this user's searches,
+            and they can't download or request them. Search suggestions are off for accounts with limits.
+          </p>
+          <div class="small fw-semibold mb-1">Hide books flagged</div>
+          <div class="row g-1 mb-2" id="user-edit-limit-flags">
+            <div class="col-6"><div class="form-check"><input class="form-check-input" type="checkbox" value="2" id="user-limit-flag-2"><label class="form-check-label small" for="user-limit-flag-2">Crude language</label></div></div>
+            <div class="col-6"><div class="form-check"><input class="form-check-input" type="checkbox" value="4" id="user-limit-flag-4"><label class="form-check-label small" for="user-limit-flag-4">Violence</label></div></div>
+            <div class="col-6"><div class="form-check"><input class="form-check-input" type="checkbox" value="8" id="user-limit-flag-8"><label class="form-check-label small" for="user-limit-flag-8">Some explicit sexual content</label></div></div>
+            <div class="col-6"><div class="form-check"><input class="form-check-input" type="checkbox" value="16" id="user-limit-flag-16"><label class="form-check-label small" for="user-limit-flag-16">Explicit sexual content</label></div></div>
+          </div>
+          <label class="small fw-semibold mb-1" for="user-edit-limit-categories">Hide categories</label>
+          <select class="form-select form-select-sm" id="user-edit-limit-categories" multiple size="7"></select>
+          <div class="form-text">Ctrl/Cmd-click to choose several. Flags depend on uploaders tagging their torrents.</div>
+        </details>
+
         <div class="form-check form-switch" id="user-edit-enabled-row">
           <input class="form-check-input" type="checkbox" role="switch" id="user-edit-enabled" checked>
           <label class="form-check-label" for="user-edit-enabled">Account enabled</label>

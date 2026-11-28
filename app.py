@@ -49,6 +49,7 @@ from watches import runner as watch_runner, store as watch_store
 from watches.routes import watches_bp
 from accounts import book_requests as account_requests, core as accounts, routes as account_routes, store as account_store
 from accounts import oauth as account_oauth, passkeys as account_passkeys
+from accounts.permissions import content_blocked, content_limits, has_content_limits
 from accounts.permissions import CAP_ADMIN, CAP_DOWNLOAD, CAP_REQUEST, CAP_STATUS, POLICY_UNRESTRICTED, direct_download_decision, has_capability
 
 # --- SCHEDULER AND STATE SETUP ---
@@ -3408,7 +3409,8 @@ async def mam_autosuggest():
     
     # Basic length check on the raw input; no suggestions for guests, since
     # every keystroke would be a MyAnonaMouse request on the owner's account.
-    if len(raw_query) < 3 or accounts.is_guest():
+    if len(raw_query) < 3 or accounts.is_guest() or has_content_limits(accounts.current_account_or_none()):
+        # (Suggestions are shared and unfiltered, so not for accounts with content limits either.)
         return autosuggest_response([])
 
     # 2. Prepare MAM Request
@@ -5109,6 +5111,8 @@ def trusted_torrent_snapshot(item: dict, *, vip_active: bool) -> dict:
         "size": str(item.get("size") or ""),
         "main_cat": str(item.get("main_cat") or ""),
         "catname": str(item.get("catname") or ""),
+        "category": str(item.get("category") or ""),
+        "browseflags": item.get("browseflags"),
         "filetype": str(item.get("filetype") or item.get("filetypes") or ""),
         "series_info": item.get("series_info") or "",
         "free": flags.get("free") or 0,
@@ -5234,6 +5238,8 @@ async def add_torrent_for_member(incoming: dict, account: dict) -> tuple[dict, i
     torrent = await lookup_mam_torrent(incoming.get("id"))
     if torrent is None:
         return {"error": "MouseSearch couldn't confirm this torrent with MyAnonaMouse. Search again and retry."}, 502
+    if content_blocked(account, torrent):
+        return {"error": "This book isn't available to your account."}, 403
     allowed, reason = direct_download_decision(account, is_free=torrent["is_free"])
     if not allowed:
         return request_required_response(account, reason, torrent["id"])
@@ -6332,6 +6338,12 @@ async def mam_search():
     if flag_ids := get_nonempty_list("flag_ids") or get_nonempty_list("flag_ids[]"):
         params["tor[browseFlags][]"] = flag_ids
         params["tor[browseFlagsHideVsShow]"] = request.args.get("flags_mode", "0")
+    if hidden_flags := content_limits(searcher_account)["hide_flags"]:
+        # An administrator's content limits: MAM leaves those books out. MAM has one
+        # hide-or-require mode, so a search requiring flags loses that filter here.
+        wanted = params.get("tor[browseFlags][]") if params.get("tor[browseFlagsHideVsShow]") == "0" else []
+        params["tor[browseFlags][]"] = sorted({str(f) for f in (wanted or [])} | {str(f) for f in hidden_flags}, key=int)
+        params["tor[browseFlagsHideVsShow]"] = "0"
 
     if start_date := request.args.get("start_date"):
         params["tor[startDate]"] = start_date
@@ -6483,6 +6495,8 @@ async def mam_search():
                 if str(item.get('my_snatched', 0)) != "1"
             ]
 
+        if has_content_limits(searcher_account):
+            display_results = [item for item in display_results if not content_blocked(searcher_account, item)]
         if guest_without_status:
             # Don't tell guests what this account has already downloaded.
             display_results = [{**item, "my_snatched": 0} for item in display_results]

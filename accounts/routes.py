@@ -400,6 +400,17 @@ async def update_user(user_id: int):
     return jsonify({"user": store.public_user(user), "message": f"Saved {user['username']}."})
 
 
+@accounts_bp.route("/api/users/<int:user_id>/content-limits", methods=["PUT"])
+async def set_user_content_limits(user_id: int):
+    """What a user doesn't see in searches and can't download or request (administrators)."""
+    data = await _json_body()
+    try:
+        limits = store.set_content_limits(user_id, data.get("content_limits") or {})
+    except store.AccountError as exc:
+        return _error(str(exc), 404)
+    return jsonify({"status": "success", "content_limits": limits})
+
+
 @accounts_bp.route("/api/users/<int:user_id>/password", methods=["POST"])
 async def set_user_password(user_id: int):
     data = await _json_body()

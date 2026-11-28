@@ -187,6 +187,8 @@ ADDED_COLUMNS = {
         # Set by administrators: where this user's downloads go, per MAM main category
         # ({"13": {"category": "...", "destination": "..."}}); blank = the type's default.
         "download_defaults": "TEXT NOT NULL DEFAULT '{}'",
+        # Set by administrators: what this user doesn't see ({"hide_flags": [8, 16], "hide_categories": ["46"]}).
+        "content_limits": "TEXT NOT NULL DEFAULT '{}'",
     },
     "user_identities": {
         # What to show for a linked sign-in, e.g. the provider's email address.
@@ -264,7 +266,7 @@ def _user_from_row(row: sqlite3.Row | None) -> dict | None:
     user = dict(row)
     user["enabled"] = bool(user["enabled"])
     user["has_password"] = bool(user.get("password_hash"))
-    for key in ("prefs", "download_defaults"):
+    for key in ("prefs", "download_defaults", "content_limits"):
         try:
             value = json.loads(user.get(key) or "{}")
         except (TypeError, ValueError):
@@ -292,6 +294,7 @@ def public_user(user: dict | None) -> dict | None:
         "hardcover_username": user.get("hardcover_username") or "",
         "avatar_version": user.get("avatar_version") or None,
         "download_defaults": user.get("download_defaults") or {},
+        "content_limits": user.get("content_limits") or {},
     }
 
 
@@ -539,6 +542,21 @@ def set_download_defaults(user_id, mapping: dict, *, destinations: list[str]) ->
     with _lock:
         conn = _get_conn()
         cursor = conn.execute("UPDATE users SET download_defaults = ? WHERE id = ?", (json.dumps(cleaned), int(user_id)))
+        conn.commit()
+        if cursor.rowcount == 0:
+            raise AccountError("User not found.")
+    return cleaned
+
+
+# --------------------------------------------------------------------------- content limits
+def set_content_limits(user_id, data: dict) -> dict:
+    from .permissions import content_limits
+
+    cleaned = content_limits({"content_limits": data or {}})
+    stored = {key: value for key, value in cleaned.items() if value}
+    with _lock:
+        conn = _get_conn()
+        cursor = conn.execute("UPDATE users SET content_limits = ? WHERE id = ?", (json.dumps(stored), int(user_id)))
         conn.commit()
         if cursor.rowcount == 0:
             raise AccountError("User not found.")

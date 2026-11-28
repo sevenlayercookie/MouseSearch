@@ -1194,6 +1194,7 @@
         renderUserSignIn(user);
         renderUserHardcover(isNew ? null : user);
         renderUserTargets(isNew ? {} : (user.download_defaults || {}));
+        renderUserLimits(isNew ? {} : (user.content_limits || {}));
         $('user-edit-enabled').checked = isNew ? true : !!user.enabled;
         const isSelf = !isNew && user.id === usersData.current_user_id;
         $('user-edit-enabled-row').classList.toggle('d-none', isNew || isSelf);
@@ -1244,6 +1245,40 @@
               </div>`;
         }).join('') || '<span class="text-body-secondary">Unavailable.</span>';
         $('user-edit-targets-section').open = Object.keys(current).length > 0;
+    }
+
+    // Content limits: MAM content flags and categories this user doesn't see.
+    let categoryGroups = null;
+    async function loadCategoryGroups() {
+        if (categoryGroups) return categoryGroups;
+        try {
+            const url = window.LEGACY_CATEGORY_URL || `${BASE}/static/categoryDefinitionsLegacy.json`;
+            categoryGroups = (await (await fetch(url)).json()).categories || [];
+        } catch (error) {
+            categoryGroups = [];
+        }
+        return categoryGroups;
+    }
+
+    async function renderUserLimits(limits) {
+        const flags = new Set((limits.hide_flags || []).map(String));
+        document.querySelectorAll('#user-edit-limit-flags input').forEach((box) => { box.checked = flags.has(box.value); });
+        const select = $('user-edit-limit-categories');
+        if (!select) return;
+        const hidden = new Set((limits.hide_categories || []).map(String));
+        const groups = await loadCategoryGroups();
+        select.innerHTML = groups.map((group) => `
+            <optgroup label="${escapeHtml(group.name)}">
+              ${(group.subcategories || []).map((c) => `<option value="${escapeHtml(c.category)}" ${hidden.has(String(c.category)) ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('')}
+            </optgroup>`).join('');
+        $('user-edit-limits-section').open = flags.size > 0 || hidden.size > 0;
+    }
+
+    function collectUserLimits() {
+        return {
+            hide_flags: [...document.querySelectorAll('#user-edit-limit-flags input:checked')].map((box) => Number(box.value)),
+            hide_categories: [...($('user-edit-limit-categories')?.selectedOptions || [])].map((o) => o.value),
+        };
     }
 
     function collectUserTargets() {
@@ -1301,6 +1336,7 @@
                 $('user-edit-password').value = '';
                 $('user-edit-proxy-subject').value = '';
                 await api(`/api/users/${data.user.id}/download-defaults`, { method: 'PUT', body: { download_defaults: collectUserTargets() } });
+                await api(`/api/users/${data.user.id}/content-limits`, { method: 'PUT', body: { content_limits: collectUserLimits() } });
                 await saveUserHardcover(data.user.id);
                 toast(data.message, 'success');
             } else {
@@ -1309,6 +1345,7 @@
                 if (password) await api(`/api/users/${id}/password`, { method: 'POST', body: { password } });
                 if (proxySubject) await api(`/api/users/${id}/identities`, { method: 'POST', body: { subject: proxySubject } });
                 await api(`/api/users/${id}/download-defaults`, { method: 'PUT', body: { download_defaults: collectUserTargets() } });
+                await api(`/api/users/${id}/content-limits`, { method: 'PUT', body: { content_limits: collectUserLimits() } });
                 await saveUserHardcover(id);
                 toast(`Saved ${fields.username}.`, 'success');
             }
