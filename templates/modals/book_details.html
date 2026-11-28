@@ -97,7 +97,7 @@
                     <i class="bi bi-tablet"></i> Send to Kindle
                   </button>
 
-                  <div class="form-floating text-dark">
+                  <div class="form-floating text-dark{% if AUTH_ENABLED and not IS_ADMIN %} d-none{% endif %}">
                     <select name="category" class="form-select shadow-sm category-dropdown"
                       style="font-size: 0.85rem; min-width: 140px;" id="detail-cat-select" data-main-cat="">
                       <option value="" {% if not TORRENT_CLIENT_CATEGORY %}selected{% endif %}>Default</option>

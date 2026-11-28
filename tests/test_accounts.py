@@ -358,10 +358,14 @@ class DownloadPolicyTests(AppAuthTestCase):
 
     async def test_freeleech_users_download_free_torrents_using_server_data(self):
         self.add_user("kid", policy="freeleech")
+        self.app.config["TYPE_SPECIFIC_TORRENT_CATEGORIES"] = [
+            {"default_main_cat": "13", "default_torrent_category": "audiobooks"},
+        ]
         client = await self.sign_in("kid")
         self.remember(tid="101", free=1)
         response = await client.post("/client/add", headers=SAME_ORIGIN, json={
             "id": "101",
+            "category": "kids",
             "torrent_url": "https://attacker.example/steal",
             "custom_destination_path": "/etc",
             "custom_relative_path": "../../root",
@@ -374,8 +378,13 @@ class DownloadPolicyTests(AppAuthTestCase):
         self.assertEqual(payload["title"], "Free Book")
         self.assertNotIn("custom_destination_path", payload)
         self.assertNotIn("custom_relative_path", payload)
+        # Only administrators choose the category: users get the default for the book's type.
+        self.assertEqual(payload["category"], "audiobooks")
         self.assertFalse(payload["use_personal_freeleech"])
         self.assertEqual(payload["added_by"], "kid")
+        page = await (await client.get("/", headers={"Accept": "text/html"})).get_data(as_text=True)
+        picker = page.split('id="detail-cat-select"', 1)[0].rsplit('<div class="form-floating', 1)[1]
+        self.assertIn("d-none", picker)
         self.assertFalse(self.add_mock.await_args.kwargs["allow_auto_personal_freeleech"])
 
     async def test_freeleech_users_cannot_fake_freeleech(self):

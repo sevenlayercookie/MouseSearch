@@ -5187,7 +5187,7 @@ async def lookup_mam_torrent(torrent_id) -> dict | None:
 
 
 async def build_member_download_payload(incoming: dict, torrent: dict, *, allow_wedge: bool, added_by: str) -> dict:
-    """Download payload for a non-administrator: everything but the category comes from MAM."""
+    """Download payload for a non-administrator: the book comes from MAM, the category and path from settings."""
     payload = {
         key: torrent[key]
         for key in ("id", "title", "author", "narrator", "size", "main_cat", "catname", "filetype",
@@ -5197,15 +5197,8 @@ async def build_member_download_payload(incoming: dict, torrent: dict, *, allow_
     payload["year"] = incoming.get("year")
     payload["use_personal_freeleech"] = allow_wedge and coerce_bool(incoming.get("use_personal_freeleech"), False)
     payload["added_by"] = added_by
-    requested_category = str(incoming.get("category") or "").strip()
-    if not requested_category:
-        payload["category"] = ""
-    elif torrent_client:
-        try:
-            if requested_category in (await torrent_client.get_categories() or {}):
-                payload["category"] = requested_category
-        except Exception:
-            pass  # unknown category -> the configured default
+    # Only administrators choose where downloads go: no category or path from the browser.
+    payload["category"] = default_client_category(torrent["main_cat"])
     return payload
 
 

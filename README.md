@@ -620,6 +620,8 @@ Non-administrators never see settings or stored credentials. When a user downloa
 
 MAM download links work without signing in to MAM, so search results only include them for torrents the viewer may download directly. Everyone else sees **Request**, and **Save .torrent** in the book details is disabled.
 
+Only administrators choose where downloads go. Users and guests don't see the category picker or the path fields: their direct downloads use the default category for the book's type and your configured destination and path template, and for requests you pick the category and path when approving.
+
 ### Guest access
 
 **Settings → Users → Guest access** lets people who aren't signed in search and read book details, with no account. It's off by default and only available while sign-in is on. Guests never see settings, account pages or other people's requests; they get a **Sign in** button instead.
