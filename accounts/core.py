@@ -2,7 +2,8 @@
 
 * Resolves who is making each request (``current_account``): the implicit
   administrator while authentication is off, a trusted reverse-proxy header,
-  or a login session cookie managed by Quart-Auth.
+  a login session cookie managed by Quart-Auth, or (only when the
+  administrator turns on guest access) an anonymous guest who can browse.
 * ``gate`` (a ``before_request`` hook) enforces the capability each endpoint
   needs. Endpoints not listed in ``ENDPOINT_CAPABILITIES`` need an
   administrator, so a newly added route is never accidentally public.
@@ -25,13 +26,16 @@ from quart_auth import AuthUser, QuartAuth, current_user, login_user, logout_use
 
 from . import store
 from .permissions import (
+    CAP_ACCOUNT,
     CAP_ADMIN,
     CAP_BROWSE,
     CAP_REQUEST,
+    CAP_STATUS,
     POLICY_APPROVAL,
     ROLE_ADMIN,
+    ROLE_GUEST,
     ROLE_USER,
-    capabilities_for,
+    account_capabilities,
     has_capability,
     normalize_policy,
     normalize_role,
@@ -60,7 +64,14 @@ CONFIG_DEFAULTS: dict[str, Any] = {
     "AUTH_PASSKEYS_ENABLED": True,
     # Sign-in providers (Google, Apple, any OpenID Connect or OAuth 2 server); see accounts/oauth.py.
     "AUTH_OAUTH_PROVIDERS": [],
+    # Guest access: people who are not signed in may search and browse. Off by default.
+    "AUTH_GUEST_ENABLED": False,
+    # Searches all guests together may run per hour (0 = no limit); they use your MAM account.
+    "AUTH_GUEST_SEARCHES_PER_HOUR": 30,
+    # Whether guests see the torrent client's status and which books are already downloaded.
+    "AUTH_GUEST_SHOW_STATUS": False,
 }
+GUEST_SEARCH_LIMIT_MAX = 1000
 
 # Endpoint -> capability. Anything missing here requires CAP_ADMIN.
 PUBLIC = "public"
@@ -87,37 +98,38 @@ ENDPOINT_CAPABILITIES: dict[str, str] = {
     "mam_search": CAP_BROWSE,
     "mam_autosuggest": CAP_BROWSE,
     "proxy_thumbnail": CAP_BROWSE,
-    "client_status": CAP_BROWSE,
-    "client_categories": CAP_BROWSE,
-    "client_torrent_info": CAP_BROWSE,
-    "client_torrent_info_batch": CAP_BROWSE,
-    "client_resolve_mid": CAP_BROWSE,
+    # What the torrent client holds: hidden from guests unless the administrator allows it.
+    "client_status": CAP_STATUS,
+    "client_categories": CAP_STATUS,
+    "client_torrent_info": CAP_STATUS,
+    "client_torrent_info_batch": CAP_STATUS,
+    "client_resolve_mid": CAP_STATUS,
     "hardcover_enrichment_status": CAP_BROWSE,
     "hardcover_enrichment_queue": CAP_BROWSE,
     "hardcover_series_details": CAP_BROWSE,
     "hardcover_get_user_book": CAP_BROWSE,
     # Library status changes go to the viewer's own linked Hardcover account.
-    "hardcover_update_user_book_status": CAP_BROWSE,
-    "account_hardcover_status": CAP_BROWSE,
-    "account_hardcover_link": CAP_BROWSE,
-    "account_hardcover_unlink": CAP_BROWSE,
-    # Saved per user for non-administrators (see app.py).
+    "hardcover_update_user_book_status": CAP_ACCOUNT,
+    "account_hardcover_status": CAP_ACCOUNT,
+    "account_hardcover_link": CAP_ACCOUNT,
+    "account_hardcover_unlink": CAP_ACCOUNT,
+    # Saved per user for non-administrators, never for guests (see app.py).
     "update_result_display_fields": CAP_BROWSE,
     "update_results_sort_mode": CAP_BROWSE,
     "update_default_search_filters": CAP_BROWSE,
     # The account's own profile.
-    "accounts.change_password": CAP_BROWSE,
-    "accounts.my_sessions": CAP_BROWSE,
-    "accounts.revoke_my_sessions": CAP_BROWSE,
-    "accounts.my_sign_in_methods": CAP_BROWSE,
-    "passkeys.register_options": CAP_BROWSE,
-    "passkeys.register_verify": CAP_BROWSE,
-    "passkeys.delete_passkey": CAP_BROWSE,
-    "oauth.unlink": CAP_BROWSE,
+    "accounts.change_password": CAP_ACCOUNT,
+    "accounts.my_sessions": CAP_ACCOUNT,
+    "accounts.revoke_my_sessions": CAP_ACCOUNT,
+    "accounts.my_sign_in_methods": CAP_ACCOUNT,
+    "passkeys.register_options": CAP_ACCOUNT,
+    "passkeys.register_verify": CAP_ACCOUNT,
+    "passkeys.delete_passkey": CAP_ACCOUNT,
+    "oauth.unlink": CAP_ACCOUNT,
     # Downloads: the route applies the account's download policy itself.
     "client_add_torrent": CAP_REQUEST,
     # Book requests: each route checks ownership / admin itself.
-    "book_requests.list_requests": CAP_BROWSE,
+    "book_requests.list_requests": CAP_ACCOUNT,
     "book_requests.create_request": CAP_REQUEST,
     "book_requests.cancel_request": CAP_REQUEST,
     # Torrent-client "on completion" hooks.
@@ -136,6 +148,22 @@ IMPLICIT_ADMIN: dict[str, Any] = {
     "prefs": {},
     "implicit": True,
 }
+
+
+def guest_account() -> dict[str, Any]:
+    """The visitor who is not signed in, while guest access is on."""
+    return {
+        "id": None,
+        "username": "guest",
+        "display_name": "Guest",
+        "role": ROLE_GUEST,
+        "download_policy": "",
+        "enabled": True,
+        "has_password": False,
+        "prefs": {},
+        "guest": True,
+        "guest_sees_status": guest_sees_status(),
+    }
 
 
 # --------------------------------------------------------------------------- settings
@@ -223,6 +251,33 @@ def sign_in_methods_for(user_id) -> list[str]:
     return store.sign_in_methods(
         user_id, proxy_enabled=proxy_enabled(), oauth_providers=enabled_oauth_provider_ids()
     )
+
+
+def guest_access_enabled() -> bool:
+    return auth_enabled() and _bool(_config("AUTH_GUEST_ENABLED"))
+
+
+def guest_sees_status() -> bool:
+    return _bool(_config("AUTH_GUEST_SHOW_STATUS"))
+
+
+def guest_searches_per_hour() -> int:
+    try:
+        value = int(_config("AUTH_GUEST_SEARCHES_PER_HOUR"))
+    except (TypeError, ValueError):
+        value = CONFIG_DEFAULTS["AUTH_GUEST_SEARCHES_PER_HOUR"]
+    return min(max(value, 0), GUEST_SEARCH_LIMIT_MAX)
+
+
+def is_signed_in(account: dict | None = None) -> bool:
+    """Someone with an account (not a guest)."""
+    account = current_account_or_none() if account is None else account
+    return bool(account) and not account.get("guest")
+
+
+def is_guest(account: dict | None = None) -> bool:
+    account = current_account_or_none() if account is None else account
+    return bool(account and account.get("guest"))
 
 
 def passkeys_enabled() -> bool:
@@ -378,6 +433,10 @@ def _resolve_account() -> None:
         user = store.resolve_session(token)
         if user is not None:
             g.account, g.auth_method, g.session_token = user, "session", token
+            return
+    # A proxy user without an account sees why, rather than quietly becoming a guest.
+    if error is None and guest_access_enabled():
+        g.account, g.auth_method = guest_account(), "guest"
 
 
 def current_account_or_none() -> dict | None:
@@ -412,7 +471,8 @@ def client_account_payload(account: dict | None) -> dict | None:
         "display_name": account.get("display_name") or "",
         "role": account.get("role"),
         "download_policy": account.get("download_policy"),
-        "capabilities": sorted(capabilities_for(account.get("role"), account.get("download_policy"))),
+        "capabilities": sorted(account_capabilities(account)),
+        "guest": bool(account.get("guest")),
         "auth_method": method,
         "can_logout": method == "session",
         "proxy_logout_url": str(_config("AUTH_PROXY_LOGOUT_URL") or "") if method == "proxy" else "",
@@ -440,6 +500,41 @@ def start_session(user: dict, *, remember: bool = True) -> str:
 def end_session() -> None:
     store.revoke_session(current_user.auth_id)
     logout_user()
+
+
+class GuestSearchLimit:
+    """How many searches all guests together have run in the last hour.
+
+    Guests search MyAnonaMouse through the administrator's account, so the
+    limit is shared rather than per visitor: it bounds what strangers can do
+    with that account however many addresses they come from.
+    """
+
+    window = 3600
+
+    def __init__(self):
+        self._searches: deque = deque()
+
+    def _trim(self, now: float) -> None:
+        while self._searches and now - self._searches[0] > self.window:
+            self._searches.popleft()
+
+    def take(self, limit: int) -> int:
+        """Count one search; returns 0 if allowed, else seconds until one is."""
+        if limit <= 0:
+            return 0
+        now = time.monotonic()
+        self._trim(now)
+        if len(self._searches) >= limit:
+            return max(1, int(self.window - (now - self._searches[0])))
+        self._searches.append(now)
+        return 0
+
+    def reset(self) -> None:
+        self._searches.clear()
+
+
+guest_search_limit = GuestSearchLimit()
 
 
 class LoginThrottle:
@@ -584,6 +679,12 @@ async def gate():
 
     capability = CAP_ADMIN if required == WEBHOOK else required
     if not has_capability(account, capability):
+        if account.get("guest"):
+            if _wants_html():
+                return redirect(login_url(safe_next_path(request.full_path.rstrip("?"))))
+            # 403, not 401: the page's fetch wrapper sends 401s to the sign-in page,
+            # and a guest's background calls should just fail quietly.
+            return _deny(403, "Sign in to MouseSearch to do that.")
         return _deny(403, _capability_message(capability))
     return None
 
@@ -599,8 +700,6 @@ def _origin_message() -> str:
 def _capability_message(capability: str) -> str:
     if capability == CAP_ADMIN:
         return "Only an administrator can do that."
-    if capability == CAP_REQUEST:
-        return "Guest accounts can search and browse but not download or request."
     return "Your account cannot do that."
 
 
@@ -632,8 +731,10 @@ __all__ = [
     "current_account",
     "current_account_or_none",
     "end_session",
+    "guest_access_enabled",
     "init_app",
     "is_admin",
+    "is_guest",
     "login_throttle",
     "normalize_role",
     "start_session",

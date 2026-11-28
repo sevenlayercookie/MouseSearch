@@ -1100,6 +1100,42 @@
             </div>
           </div>
 
+          <h6 class="text-uppercase section-title mb-3">Guest access</h6>
+          <div class="card card-body border-secondary-subtle mb-3" id="auth-guest-card">
+            <div class="form-check form-switch mb-2">
+              <input class="form-check-input" type="checkbox" role="switch" id="auth-guest-enabled">
+              <label class="form-check-label fw-semibold" for="auth-guest-enabled">Let people browse without signing in</label>
+            </div>
+            <p class="small text-body-secondary mb-2" id="auth-guest-status-line">
+              Guests can search and read book details. They can't download, request or see any settings.
+            </p>
+            <div class="alert alert-warning small mb-3 d-none" id="auth-guest-warning" role="alert">
+              <i class="bi bi-exclamation-triangle me-1"></i>
+              <strong>Anyone who can reach MouseSearch</strong> can now search MyAnonaMouse through your account.
+              Only use this on a private network, or behind a reverse proxy that limits who gets in.
+              MyAnonaMouse holds you responsible for how your account is used.
+            </div>
+            <div class="row g-2 align-items-center" id="auth-guest-limits">
+              <div class="col-sm-6">
+                <div class="form-floating">
+                  <input type="number" class="form-control" id="auth-guest-searches" min="0" max="1000" placeholder="Searches">
+                  <label for="auth-guest-searches">Guest searches per hour</label>
+                </div>
+              </div>
+              <div class="col-sm-6 small text-body-secondary">
+                Shared by all guests together. 0 means no limit.
+              </div>
+              <div class="col-12">
+                <div class="form-check mt-1">
+                  <input class="form-check-input" type="checkbox" id="auth-guest-show-status">
+                  <label class="form-check-label" for="auth-guest-show-status">
+                    Show guests which books are already downloaded, and the torrent client's status
+                  </label>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <h6 class="text-uppercase section-title mb-3">Sign-in providers</h6>
           <div class="card card-body border-secondary-subtle mb-3">
             <p class="small text-body-secondary mb-2">

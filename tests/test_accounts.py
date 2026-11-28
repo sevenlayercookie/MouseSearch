@@ -3,6 +3,7 @@
 Everything that would reach MyAnonaMouse or a torrent client is patched out.
 """
 import asyncio
+import copy
 import tempfile
 import unittest
 from datetime import timedelta
@@ -107,6 +108,21 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(kept["username"], "alice")
 
 
+class GuestRoleMigrationTests(unittest.TestCase):
+    def test_former_guest_accounts_become_request_only_users(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store.configure(Path(tmp) / "users.db")
+            user = store.create_user("visitor", password=PASSWORD)
+            conn = store._get_conn()
+            conn.execute("UPDATE users SET role = 'guest', download_policy = 'unrestricted' WHERE id = ?", (user["id"],))
+            conn.commit()
+            store.close()
+            store.configure(Path(tmp) / "users.db")
+            migrated = store.get_user(user["id"])
+            store.close()
+        self.assertEqual((migrated["role"], migrated["download_policy"]), ("user", "approval"))
+
+
 class PermissionTests(unittest.TestCase):
     def test_download_decisions(self):
         cases = [
@@ -136,6 +152,8 @@ class AppAuthTestCase(unittest.IsolatedAsyncioTestCase):
         self.app = app_module.app
         self.app.secret_key = "test-secret-key"
         base = app_module.load_config()
+        # Start from default sign-in settings, whatever this machine's config.json holds.
+        base.update(copy.deepcopy(core.CONFIG_DEFAULTS))
         base.update({
             "MAM_API_URL": MAM,
             "AUTH_ENABLED": self.auth_enabled,
@@ -285,16 +303,6 @@ class AuthorizationTests(AppAuthTestCase):
         unlisted = {rule.endpoint for rule in self.app.url_map.iter_rules()} - listed
         self.assertIn("update_settings", unlisted)
         self.assertNotIn("index", unlisted)
-
-    async def test_guests_can_browse_but_not_request(self):
-        self.add_user("visitor", role="guest")
-        client = await self.sign_in("visitor")
-        self.assertEqual((await client.get("/api/requests")).status_code, 200)
-        self.remember(tid="101", free=1)
-        add = await client.post("/client/add", json={"id": "101"}, headers=SAME_ORIGIN)
-        self.assertEqual(add.status_code, 403)
-        request = await client.post("/api/requests", json={"id": "101"}, headers=SAME_ORIGIN)
-        self.assertEqual(request.status_code, 403)
 
     async def test_webhook_token_or_admin_session_can_organize(self):
         organize = AsyncMock(return_value=(True, "ok"))
@@ -592,7 +600,9 @@ class DownloadLinkTests(AppAuthTestCase):
         self.assertEqual(self.check("unrestricted"), {"301": (True, True, True), "302": (True, True, True)})
         self.assertEqual(self.check("freeleech"), {"301": (True, True, True), "302": (False, False, False)})
         self.assertEqual(self.check("approval"), {"301": (False, False, False), "302": (False, False, False)})
-        self.assertEqual(self.check("unrestricted", role="guest"), {"301": (False, False, False), "302": (False, False, False)})
+        results = self.results()
+        app_module.withhold_download_links(results, core.guest_account())
+        self.assertFalse(any(item["can_download"] or item["download_link"] or "dl" in item for item in results))
         results = self.results()
         app_module.withhold_download_links(results, self.admin)
         self.assertTrue(all(item["can_download"] and item["download_link"] for item in results))
@@ -723,7 +733,135 @@ class HardcoverLinkTests(AppAuthTestCase):
         app_module.hardcover_enrichment_batches.pop("s1", None)
 
 
+class GuestAccessTests(AppAuthTestCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        core.guest_search_limit.reset()
+        self.app.config["AUTH_GUEST_ENABLED"] = True
+
+    async def test_off_by_default(self):
+        self.assertFalse(core.CONFIG_DEFAULTS["AUTH_GUEST_ENABLED"])
+        self.app.config["AUTH_GUEST_ENABLED"] = False
+        page = await self.client.get("/", headers={"Accept": "text/html"})
+        self.assertEqual(page.status_code, 302)
+        me = await (await self.client.get("/api/account/me")).get_json()
+        self.assertIsNone(me["account"])
+
+    async def test_only_with_sign_in_on(self):
+        self.app.config["AUTH_ENABLED"] = False
+        self.assertFalse(core.guest_access_enabled())
+
+    async def test_guests_browse_without_signing_in(self):
+        page = await self.client.get("/", headers={"Accept": "text/html"})
+        self.assertEqual(page.status_code, 200)
+        html = await page.get_data(as_text=True)
+        self.assertIn('id="guest-sign-in"', html)
+        self.assertNotIn("settingsOffcanvas\"", html.split("<body", 1)[1].split("guest-sign-in", 1)[0])
+        self.assertNotIn("secret-mam-cookie", html)
+        me = (await (await self.client.get("/api/account/me")).get_json())["account"]
+        self.assertTrue(me["guest"])
+        self.assertEqual(me["capabilities"], ["browse"])
+        self.assertFalse(me["can_logout"])
+        # Guests can still reach the sign-in page.
+        self.assertEqual((await self.client.get("/login")).status_code, 200)
+
+    async def test_guests_cannot_download_request_or_reach_accounts(self):
+        self.remember(tid="101", free=1)
+        checks = [
+            ("POST", "/client/add", {"id": "101"}),
+            ("POST", "/api/requests", {"id": "101"}),
+            ("GET", "/api/requests", None),
+            ("GET", "/api/users", None),
+            ("GET", "/api/account/sign-in-methods", None),
+            ("GET", "/api/account/hardcover", None),
+            ("POST", "/api/account/password", {"password": "new-password-1"}),
+            ("GET", "/client/status", None),
+        ]
+        for method, path, body in checks:
+            with self.subTest(path=path):
+                response = await self.client.open(path, method=method, json=body, headers=SAME_ORIGIN)
+                # 403 rather than 401, so background calls don't bounce guests to the sign-in page.
+                self.assertEqual(response.status_code, 403)
+        self.add_mock.assert_not_awaited()
+        self.assertEqual(store.list_requests(), [])
+
+    async def test_admin_can_let_guests_see_download_status(self):
+        self.assertEqual((await self.client.get("/client/status")).status_code, 403)
+        self.app.config["AUTH_GUEST_SHOW_STATUS"] = True
+        self.assertNotEqual((await self.client.get("/client/status")).status_code, 403)
+
+    async def test_guest_display_choices_never_change_the_shared_default(self):
+        before = self.app.config.get("RESULTS_SORT_MODE")
+        choice = next(mode for mode in app_module.RESULTS_SORT_MODES if mode != before)
+        response = await self.client.post("/update_results_sort_mode", json={"sort_mode": choice}, headers=SAME_ORIGIN)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.app.config.get("RESULTS_SORT_MODE"), before)
+
+    async def test_guest_searches_share_an_hourly_limit(self):
+        self.app.config["AUTH_GUEST_SEARCHES_PER_HOUR"] = 2
+        self.assertEqual(core.guest_search_limit.take(2), 0)
+        self.assertEqual(core.guest_search_limit.take(2), 0)
+        with patch.object(app_module, "login_mam", AsyncMock(return_value=True)):
+            response = await self.client.get("/mam/search?query=dune")
+        self.assertIn("Guests have used this hour", await response.get_data(as_text=True))
+        self.assertEqual(core.guest_search_limit.take(0), 0)  # 0 = no limit
+
+    async def test_no_autosuggest_for_guests(self):
+        with patch.object(app_module, "ensure_mam_session_cookie", AsyncMock(return_value=True)) as cookie:
+            response = await self.client.get("/mam/autosuggest?q=dune")
+        self.assertEqual(await response.get_json(), [])
+        cookie.assert_not_awaited()
+
+    async def test_settings_enable_guest_access_only_with_sign_in(self):
+        self.app.config["AUTH_GUEST_ENABLED"] = False
+        client = await self.sign_in("admin")
+        bad = await client.post("/api/auth/settings", json={"AUTH_GUEST_SEARCHES_PER_HOUR": -1}, headers=SAME_ORIGIN)
+        self.assertEqual(bad.status_code, 400)
+        saved = {}
+
+        async def save(changes):
+            saved.update(changes)
+            self.app.config.update(changes)
+
+        with patch.object(app_module.account_routes, "_save_settings", save):
+            refused = await client.post("/api/auth/settings",
+                                        json={"AUTH_GUEST_ENABLED": True, "AUTH_ENABLED": False}, headers=SAME_ORIGIN)
+            self.assertEqual(refused.status_code, 400)
+            ok = await client.post("/api/auth/settings", json={
+                "AUTH_GUEST_ENABLED": True, "AUTH_GUEST_SEARCHES_PER_HOUR": "12", "AUTH_GUEST_SHOW_STATUS": True,
+            }, headers=SAME_ORIGIN)
+        self.assertEqual(ok.status_code, 200)
+        settings = (await ok.get_json())["settings"]
+        self.assertTrue(settings["AUTH_GUEST_ENABLED"])
+        self.assertEqual(settings["AUTH_GUEST_SEARCHES_PER_HOUR"], 12)
+        self.assertTrue(saved["AUTH_GUEST_SHOW_STATUS"])
+
+    async def test_guests_cannot_link_sign_in_providers(self):
+        self.app.config["AUTH_OAUTH_PROVIDERS"] = [{
+            "id": "family", "preset": "oidc", "name": "Family", "client_id": "x", "client_secret": "y",
+            "issuer": "https://id.example", "enabled": True,
+        }]
+        response = await self.client.get("/auth/oauth/family/start?intent=link")
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("/login", response.headers["Location"])
+
+
 class EventAudienceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_guests_only_get_events_they_may_see(self):
+        plain, status = asyncio.Queue(), asyncio.Queue()
+        viewers = {plain: {"user_id": None, "admin": False, "guest": True, "status": False},
+                   status: {"user_id": None, "admin": False, "guest": True, "status": True}}
+        with patch.object(app_module, "connected_websockets", set(viewers)), \
+                patch.object(app_module, "sse_viewers", viewers):
+            await app_module.broadcast_toast("Successfully auto-organized 'Secret Book'")
+            await app_module.broadcast_payload({"event": "torrent-progress", "torrents": {}})
+            await app_module.broadcast_payload({"event": "hardcover-enrichment", "search_id": "s"})
+            await app_module.broadcast_payload({"event": "hardcover-enrichment"}, user_ids={5})
+            await app_module.broadcast_payload({"event": "book-request"}, admins=True)
+        self.assertEqual([__import__("json").loads(plain.get_nowait())["event"] for _ in range(plain.qsize())],
+                         ["hardcover-enrichment"])
+        self.assertEqual(status.qsize(), 2)
+
     async def test_events_reach_only_their_audience(self):
         admin_q, user_q, other_q = asyncio.Queue(), asyncio.Queue(), asyncio.Queue()
         viewers = {admin_q: {"user_id": 1, "admin": True}, user_q: {"user_id": 2, "admin": False},

@@ -185,6 +185,13 @@ def _migrate(conn: sqlite3.Connection) -> None:
         for column, definition in columns.items():
             if column not in existing:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+    # "Guest" used to be an account role; guest access is now for people without
+    # an account. Former guest accounts keep their access to search and can
+    # request books, which still needs an administrator's approval.
+    conn.execute(
+        "UPDATE users SET role = ?, download_policy = ? WHERE role NOT IN (?, ?)",
+        (ROLE_USER, POLICY_APPROVAL, ROLE_ADMIN, ROLE_USER),
+    )
 
 
 # --------------------------------------------------------------------------- helpers

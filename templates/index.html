@@ -147,7 +147,12 @@
         </form>
       </div>
 
-      {% if AUTH_ENABLED and CURRENT_ACCOUNT %}
+      {% if AUTH_ENABLED and CURRENT_ACCOUNT and CURRENT_ACCOUNT.guest %}
+      <a class="btn btn-outline-light btn-sm me-2 flex-shrink-0 d-flex align-items-center" id="guest-sign-in"
+        href="{{ request.root_path }}/login">
+        <i class="bi bi-box-arrow-in-right me-1"></i><span>Sign in</span>
+      </a>
+      {% elif AUTH_ENABLED and CURRENT_ACCOUNT %}
       <div class="dropdown me-2 flex-shrink-0" id="account-menu">
         <button class="btn btn-outline-light btn-sm dropdown-toggle d-flex align-items-center account-menu-button" type="button"
           data-bs-toggle="dropdown" aria-expanded="false" aria-label="Account menu">
@@ -282,6 +287,7 @@
           </div>
         </form>
 
+        {% if not (AUTH_ENABLED and CURRENT_ACCOUNT and 'status' not in CURRENT_ACCOUNT.capabilities) %}
         <div class="accordion my-3" id="clientAccordion">
           <div class="accordion-item">
             <h2 class="accordion-header" id="clientAccordionHeading">
@@ -307,6 +313,7 @@
             </div>
           </div>
         </div>
+        {% endif %}
 
         {% if IS_ADMIN %}
         <div class="accordion my-3" id="mamAccordion">

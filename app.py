@@ -49,7 +49,7 @@ from watches import runner as watch_runner, store as watch_store
 from watches.routes import watches_bp
 from accounts import book_requests as account_requests, core as accounts, routes as account_routes, store as account_store
 from accounts import oauth as account_oauth, passkeys as account_passkeys
-from accounts.permissions import CAP_ADMIN, CAP_REQUEST, POLICY_UNRESTRICTED, direct_download_decision, has_capability
+from accounts.permissions import CAP_ADMIN, CAP_REQUEST, CAP_STATUS, POLICY_UNRESTRICTED, direct_download_decision, has_capability
 
 # --- SCHEDULER AND STATE SETUP ---
 app = Quart(__name__)
@@ -3399,8 +3399,9 @@ async def mam_autosuggest():
     # 1. Capture and clean input
     raw_query = request.args.get('q', '').strip()
     
-    # Basic length check on the raw input
-    if len(raw_query) < 3:
+    # Basic length check on the raw input; no suggestions for guests, since
+    # every keystroke would be a MyAnonaMouse request on the owner's account.
+    if len(raw_query) < 3 or accounts.is_guest():
         return autosuggest_response([])
 
     # 2. Prepare MAM Request
@@ -4967,6 +4968,9 @@ SECRET_CONFIG_KEYS = (
 USER_PREF_KEYS = ("RESULTS_DISPLAY_FIELDS", "RESULTS_SORT_MODE", "SEARCH_FILTER_DEFAULTS")
 # SSE events about the shared MAM account's balance; only administrators get them.
 ADMIN_ONLY_SSE_EVENTS = {"mam-stats", "vip_purchase", "upload_purchase"}
+# The only events guests (visitors who aren't signed in) receive.
+GUEST_SSE_EVENTS = {"hardcover-enrichment"}
+GUEST_STATUS_SSE_EVENTS = {"torrent-progress", "client-status"}
 MAM_COOKIE_HOST_SUFFIXES = ("myanonamouse.net",)
 # MAM results MouseSearch fetched itself, so downloads by non-administrators can
 # use a server-built link and server-read freeleech flags, never the browser's.
@@ -5023,6 +5027,8 @@ def save_display_pref(key: str, value) -> bool:
     account = _member_account()
     if account is None:
         return False
+    if account.get("guest"):
+        return True  # guests' choices last for the page; never the shared default
     account_store.update_prefs(account["id"], {key: value})
     account.setdefault("prefs", {})[key] = value
     return True
@@ -5248,11 +5254,18 @@ async def broadcast_payload(payload: dict, *, user_ids=None, admins: bool = Fals
     accounts (plus administrators when ``admins`` is also set).
     """
     payload_json = json.dumps(payload)
-    admin_only = admins or payload.get("event") in ADMIN_ONLY_SSE_EVENTS
+    event_name = payload.get("event")
+    admin_only = admins or event_name in ADMIN_ONLY_SSE_EVENTS
     targets = set(user_ids) if user_ids is not None else None
     # Fix for "Set changed size during iteration" error
     for queue in list(connected_websockets):
         viewer = sse_viewers.get(queue) or {"user_id": None, "admin": True}
+        if viewer.get("guest"):
+            # Guests only get what they need to browse; toasts and client events
+            # would tell them what this MouseSearch is downloading.
+            allowed = GUEST_SSE_EVENTS | (GUEST_STATUS_SSE_EVENTS if viewer.get("status") else set())
+            if targets is not None or admin_only or event_name not in allowed:
+                continue
         if targets is not None:
             if viewer["user_id"] not in targets and not (admins and viewer["admin"]):
                 continue
@@ -6114,6 +6127,20 @@ async def mam_search():
     query = request.args.get("query", "").strip()
     search_started_at = time.monotonic()
     search_id = uuid.uuid4().hex[:12]
+    searcher_account = accounts.current_account_or_none()
+    guest_without_status = accounts.is_guest(searcher_account) and not has_capability(searcher_account, CAP_STATUS)
+    if accounts.is_guest(searcher_account):
+        wait = accounts.guest_search_limit.take(accounts.guest_searches_per_hour())
+        if wait:
+            minutes = max(1, round(wait / 60))
+            return await render_template(
+                "partials/results.html",
+                error_message=(
+                    f"Guests have used this hour's searches. Try again in about {minutes} "
+                    f"minute{'s' if minutes != 1 else ''}, or sign in."
+                ),
+                RESULTS_DISPLAY_FIELDS=display_pref("RESULTS_DISPLAY_FIELDS"),
+            )
 
     # Used by templates to decide whether VIP Freeleech applies (fl_vip).
     is_vip_active = False
@@ -6162,7 +6189,7 @@ async def mam_search():
     description_on = checkbox_state("search_in_description")
     tags_on = checkbox_state("search_in_tags")
     filenames_on = checkbox_state("search_in_filenames")
-    hide_downloaded = checkbox_state("hide_downloaded")
+    hide_downloaded = checkbox_state("hide_downloaded") and not guest_without_status
     if author_on and not title_on:
         title_on = True
 
@@ -6367,6 +6394,9 @@ async def mam_search():
                 if str(item.get('my_snatched', 0)) != "1"
             ]
 
+        if guest_without_status:
+            # Don't tell guests what this account has already downloaded.
+            display_results = [{**item, "my_snatched": 0} for item in display_results]
         withhold_download_links(display_results, accounts.current_account_or_none())
 
         search_duration_ms = (time.monotonic() - search_started_at) * 1000
@@ -6431,7 +6461,7 @@ async def index():
 
     # Fetch categories for the modal
     categories = {}
-    if torrent_client:
+    if torrent_client and has_capability(accounts.current_account_or_none(), CAP_STATUS):
         try:
             status = await torrent_client.get_status()
             if status.get("status") == "success":
@@ -7425,6 +7455,9 @@ async def test_kindle_settings():
 def refresh_sse_viewer(viewer: dict) -> bool:
     """Re-check an open event stream's account; ``False`` once it may no longer listen."""
     method = viewer.get("auth_method")
+    if method == "guest":
+        viewer["status"] = accounts.guest_sees_status()
+        return accounts.guest_access_enabled()
     if method == "session":
         user = account_store.resolve_session(viewer.get("session_token"))
     elif method == "proxy":
@@ -7446,6 +7479,8 @@ async def events():
     viewer = {
         "user_id": account.get("id"),
         "admin": accounts.is_admin(account),
+        "guest": bool(account.get("guest")),
+        "status": has_capability(account, CAP_STATUS),
         "auth_method": getattr(g, "auth_method", None),
         "session_token": getattr(g, "session_token", None),
     }

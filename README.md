@@ -597,11 +597,19 @@ Each account has a role and, for users, a download setting. Everyone shares the 
 | User: *download anything* | Search and download directly |
 | User: *freeleech only* | Download freeleech torrents directly; request anything else |
 | User: *request everything* | Search and send requests |
-| Guest | Search and browse only |
 
 Non-administrators never see settings or stored credentials. When a user downloads, MouseSearch takes the download link and freeleech status from its own MAM results rather than from the browser, ignores custom destination paths, and never spends a wedge unless the account is set to *download anything*. MAM cookies are only ever sent to MAM.
 
 MAM download links work without signing in to MAM, so search results only include them for torrents the viewer may download directly. Everyone else sees **Request**, and **Save .torrent** in the book details is disabled.
+
+### Guest access
+
+**Settings → Users → Guest access** lets people who aren't signed in search and read book details, with no account. It's off by default and only available while sign-in is on. Guests can't download, request or see settings; they get a **Sign in** button instead.
+
+Guests search MyAnonaMouse through your account, so only turn this on for a private network or behind a reverse proxy that limits who gets in. You can limit it:
+
+- **Guest searches per hour** (default 30), shared by all guests together. Guests don't get search suggestions as they type, since each would be a MyAnonaMouse request.
+- **Show guests which books are already downloaded**, and the torrent client's status. Off by default, so guests don't see what you've downloaded.
 
 ### Book requests
 
@@ -679,7 +687,7 @@ python -m accounts disable-auth             # turn sign-in off, then restart Mou
 - The session cookie is `HttpOnly` and `SameSite=Lax` (and `Secure` over HTTPS), and state-changing requests must come from MouseSearch's own address. Behind a proxy that rewrites the `Host` header, forward `X-Forwarded-Host` or list your address under **Extra trusted addresses** (`AUTH_TRUSTED_ORIGINS`).
 - Accounts, passkeys and linked sign-ins live in `DATA_PATH/users.db`; sign-in provider settings (including their client secrets) are in `config.json`.
 
-Sign-in settings can also be set as environment variables (values saved from the UI take precedence): `AUTH_ENABLED`, `AUTH_PUBLIC_URL`, `AUTH_PASSKEYS_ENABLED` (default `true`), `AUTH_SESSION_DAYS` (default `30`), `AUTH_DEFAULT_DOWNLOAD_POLICY` (`unrestricted`, `freeleech` or `approval`; default `approval`), `AUTH_PROXY_ENABLED`, `AUTH_PROXY_HEADER`, `AUTH_PROXY_TRUSTED_NETWORKS`, `AUTH_PROXY_AUTO_CREATE`, `AUTH_PROXY_LOGOUT_URL`, `AUTH_TRUSTED_ORIGINS`.
+Sign-in settings can also be set as environment variables (values saved from the UI take precedence): `AUTH_ENABLED`, `AUTH_PUBLIC_URL`, `AUTH_PASSKEYS_ENABLED` (default `true`), `AUTH_GUEST_ENABLED` (default `false`), `AUTH_GUEST_SEARCHES_PER_HOUR` (default `30`, `0` for no limit), `AUTH_GUEST_SHOW_STATUS` (default `false`), `AUTH_SESSION_DAYS` (default `30`), `AUTH_DEFAULT_DOWNLOAD_POLICY` (`unrestricted`, `freeleech` or `approval`; default `approval`), `AUTH_PROXY_ENABLED`, `AUTH_PROXY_HEADER`, `AUTH_PROXY_TRUSTED_NETWORKS`, `AUTH_PROXY_AUTO_CREATE`, `AUTH_PROXY_LOGOUT_URL`, `AUTH_TRUSTED_ORIGINS`.
 
 ---
 

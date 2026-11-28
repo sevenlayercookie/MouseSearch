@@ -3208,6 +3208,7 @@ function renderJsonTree(data, containerId) {
 
 async function getTorrentHashByMID(torrentId) {
     if (torrentHashMap[torrentId]) return torrentHashMap[torrentId];
+    if (!viewerCan('status')) return null;
     try {
         const response = await fetch(`${APP_BASE}/client/resolve_mid`, {
             method: 'POST',
@@ -3445,7 +3446,15 @@ function syncTypeCategoryOptions() {
     });
 }
 
+// Whether the person viewing may do something (always, while sign-in is off).
+// Guests only see the torrent client when the administrator allows it.
+function viewerCan(capability) {
+    if (!window.AUTH_ENABLED || window.IS_ADMIN) return true;
+    return ((window.CURRENT_ACCOUNT && window.CURRENT_ACCOUNT.capabilities) || []).includes(capability);
+}
+
 function checkClientStatus() {
+    if (!viewerCan('status')) return;
     const statusSpan = document.getElementById("client-status");
     const statusMessage = document.getElementById("client-status-message");
     const statusIconSpan = document.getElementById("client-status-icon");
@@ -3492,6 +3501,7 @@ function checkClientStatus() {
 }
 
 function refreshCategories() {
+    if (!viewerCan('status')) return;
     fetch(`${APP_BASE}/client/categories`, { cache: "no-store" })
         .then(response => response.json())
         .then(data => {
@@ -3731,6 +3741,7 @@ function initializeSnatchedTorrents() {
 }
 
 async function fetchAndUpdateTorrentStatus(hash, resultItem) {
+    if (!viewerCan('status')) return;
     try {
         const response = await fetch(`${APP_BASE}/client/info/${hash}`, { cache: "no-store" });
         if (response.ok) {

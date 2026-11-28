@@ -16,7 +16,7 @@
     const ROLE_TEXT = {
         admin: 'Administrator',
         user: 'User',
-        guest: 'Guest (browse only)',
+        guest: 'Guest (not signed in)',
     };
     const POLICY_TEXT = {
         unrestricted: 'downloads anything',
@@ -384,14 +384,26 @@
     function initRequestFlow() {
         if (!authEnabled || isAdmin) return;
 
-        // Guests browse only: the details modal's download button is disabled.
+        // Browse only: the details modal's download button becomes a way to sign in.
         if (!caps.has('request')) {
+            const guest = !!account?.guest;
             $('bookDetailsModal')?.addEventListener('shown.bs.modal', () => {
                 const modalBtn = $('detail-download-btn');
                 if (!modalBtn) return;
-                modalBtn.disabled = true;
-                modalBtn.innerHTML = '<i class="bi bi-eye me-1"></i> Browse only';
+                modalBtn.disabled = !guest;
+                modalBtn.innerHTML = guest
+                    ? '<i class="bi bi-box-arrow-in-right me-1"></i> Sign in to get this'
+                    : '<i class="bi bi-eye me-1"></i> Browse only';
+                modalBtn.dataset.guestSignIn = guest ? '1' : '';
             });
+            if (guest) {
+                window.addEventListener('click', (event) => {
+                    if (!event.target.closest('#detail-download-btn[data-guest-sign-in="1"]')) return;
+                    event.preventDefault();
+                    event.stopImmediatePropagation();
+                    window.location.href = `${BASE}/login`;
+                }, true);
+            }
             return;
         }
 
@@ -578,7 +590,7 @@
 
     function initRequestsPanel() {
         const offcanvas = $('requestsOffcanvas');
-        if (!offcanvas) return;
+        if (!offcanvas || (authEnabled && !caps.has('account'))) return;
         offcanvas.addEventListener('show.bs.offcanvas', refreshRequests);
         $('requests-filter')?.addEventListener('click', (event) => {
             const tab = event.target.closest('[data-status]');
@@ -644,6 +656,23 @@
         $('auth-public-url').value = s.AUTH_PUBLIC_URL || '';
         $('auth-public-url').placeholder = payload.detected_public_url || 'https://books.example.com';
         $('auth-public-url-hint').textContent = `Passkeys and sign-in providers need one fixed address. Blank uses the address in your browser (now ${payload.detected_public_url}).`;
+        $('auth-guest-enabled').checked = !!s.AUTH_GUEST_ENABLED;
+        $('auth-guest-searches').value = s.AUTH_GUEST_SEARCHES_PER_HOUR;
+        $('auth-guest-show-status').checked = !!s.AUTH_GUEST_SHOW_STATUS;
+        syncGuestFields();
+    }
+
+    function syncGuestFields() {
+        const signInOn = !!authSettings?.settings.AUTH_ENABLED;
+        const guestOn = $('auth-guest-enabled').checked;
+        $('auth-guest-enabled').disabled = !signInOn && !guestOn;
+        $('auth-guest-warning').classList.toggle('d-none', !guestOn);
+        $('auth-guest-limits').querySelectorAll('input').forEach((input) => { input.disabled = !guestOn; });
+        $('auth-guest-status-line').textContent = !signInOn
+            ? 'Turn on sign-in first. While sign-in is off, everyone already has full access.'
+            : guestOn
+                ? 'On: people who aren\'t signed in can search and read book details. They can\'t download, request or see any settings.'
+                : 'Off: everyone has to sign in. Turn this on to let visitors search and read book details without an account.';
     }
 
     function renderUsers() {
@@ -889,7 +918,6 @@
         $('user-edit-role-help').textContent = {
             admin: 'Full access, including settings, users and spending bonus points.',
             user: 'Searches and downloads according to the download setting; can request anything else.',
-            guest: 'Can search and browse only.',
         }[role] || '';
     }
 
@@ -1004,7 +1032,16 @@
             AUTH_TRUSTED_ORIGINS: $('auth-trusted-origins').value,
             AUTH_PASSKEYS_ENABLED: $('auth-passkeys-enabled').checked,
             AUTH_PUBLIC_URL: $('auth-public-url').value.trim(),
+            AUTH_GUEST_ENABLED: $('auth-guest-enabled').checked,
+            AUTH_GUEST_SEARCHES_PER_HOUR: $('auth-guest-searches').value,
+            AUTH_GUEST_SHOW_STATUS: $('auth-guest-show-status').checked,
         };
+        if (body.AUTH_GUEST_ENABLED && !authSettings?.settings.AUTH_GUEST_ENABLED
+            && !window.confirm('Turn on guest access?\n\nAnyone who can reach MouseSearch will be able to search MyAnonaMouse '
+                + 'through your account without signing in. MyAnonaMouse holds you responsible for how your account is used.\n\n'
+                + 'Only do this on a private network or behind a reverse proxy that limits who gets in.')) {
+            return;
+        }
         const wasEnabled = !!authSettings?.settings.AUTH_ENABLED;
         if (wantEnabled !== wasEnabled) {
             if (!wantEnabled && !window.confirm('Turn off sign-in? Anyone who can reach MouseSearch will have full access again.')) {
@@ -1066,6 +1103,7 @@
             }
         });
         $('auth-settings-save').addEventListener('click', saveAuthSettings);
+        $('auth-guest-enabled').addEventListener('change', syncGuestFields);
         $('auth-webhook-copy').addEventListener('click', async () => {
             try {
                 await navigator.clipboard.writeText($('auth-webhook-example').value);

@@ -478,7 +478,7 @@ async def start(provider_id: str):
         return await _login_error("That sign-in option isn't available.", 404)
     intent = "link" if request.args.get("intent") == "link" else "login"
     account = core.current_account_or_none()
-    if intent == "link" and (account is None or account.get("implicit")):
+    if intent == "link" and (not core.is_signed_in(account) or account.get("implicit")):
         return redirect(core.login_url())
     try:
         metadata = await provider_metadata(provider)
@@ -571,7 +571,7 @@ async def finish():
 
     if flow["intent"] == "link":
         account = core.current_account_or_none()
-        if account is None or account.get("id") != flow["user_id"]:
+        if not core.is_signed_in(account) or account.get("id") != flow["user_id"]:
             return await _login_error("Sign in again, then link your account from the account menu.", 403)
         owner = store.find_identity_user(provider_key, identity["subject"])
         if owner is not None and owner["id"] != account["id"]:

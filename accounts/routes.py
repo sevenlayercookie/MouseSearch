@@ -86,7 +86,7 @@ async def render_login_page(*, error: str = "", username: str = "", status: int 
 async def login_page():
     if not core.auth_enabled():
         return redirect(f"{request.root_path}/")
-    if core.current_account_or_none() is not None:
+    if core.is_signed_in():
         return redirect(f"{request.root_path}{core.safe_next_path(request.args.get('next'))}")
     return await render_login_page()
 
@@ -419,6 +419,9 @@ def _settings_payload() -> dict:
     payload["AUTH_PROXY_AUTO_CREATE"] = core._bool(payload["AUTH_PROXY_AUTO_CREATE"])
     payload["AUTH_DEFAULT_DOWNLOAD_POLICY"] = core.default_download_policy()
     payload["AUTH_PASSKEYS_ENABLED"] = core._bool(payload["AUTH_PASSKEYS_ENABLED"], True)
+    payload["AUTH_GUEST_ENABLED"] = core._bool(payload["AUTH_GUEST_ENABLED"])
+    payload["AUTH_GUEST_SHOW_STATUS"] = core.guest_sees_status()
+    payload["AUTH_GUEST_SEARCHES_PER_HOUR"] = core.guest_searches_per_hour()
     return {
         "detected_public_url": _detected_public_url(),
         "settings": payload,
@@ -484,6 +487,17 @@ def _validate_settings(data: dict) -> dict:
         changes["AUTH_TRUSTED_ORIGINS"] = ", ".join(core.split_list(data["AUTH_TRUSTED_ORIGINS"]))
     if "AUTH_DEFAULT_DOWNLOAD_POLICY" in data:
         changes["AUTH_DEFAULT_DOWNLOAD_POLICY"] = normalize_policy(data["AUTH_DEFAULT_DOWNLOAD_POLICY"])
+    for key in ("AUTH_GUEST_ENABLED", "AUTH_GUEST_SHOW_STATUS"):
+        if key in data:
+            changes[key] = bool(data[key])
+    if "AUTH_GUEST_SEARCHES_PER_HOUR" in data:
+        try:
+            limit = int(data["AUTH_GUEST_SEARCHES_PER_HOUR"])
+        except (TypeError, ValueError):
+            raise store.AccountError("Guest searches per hour must be a whole number (0 for no limit).")
+        if not 0 <= limit <= core.GUEST_SEARCH_LIMIT_MAX:
+            raise store.AccountError(f"Guest searches per hour must be between 0 and {core.GUEST_SEARCH_LIMIT_MAX}.")
+        changes["AUTH_GUEST_SEARCHES_PER_HOUR"] = limit
 
     proxy_on = changes.get("AUTH_PROXY_ENABLED", core._bool(current_app.config.get("AUTH_PROXY_ENABLED")))
     networks = changes.get("AUTH_PROXY_TRUSTED_NETWORKS", current_app.config.get("AUTH_PROXY_TRUSTED_NETWORKS"))
@@ -535,6 +549,15 @@ async def save_auth_settings():
         changes["AUTH_ENABLED"] = enable
         if enable:
             changes["AUTH_WEBHOOK_TOKEN"] = core.ensure_webhook_token(dict(current_app.config))
+
+    auth_on = changes.get("AUTH_ENABLED", core.auth_enabled())
+    if changes.get("AUTH_GUEST_ENABLED") and not auth_on:
+        return _error("Turn on sign-in first: guest access is for people who aren't signed in.")
+    if changes.get("AUTH_GUEST_ENABLED") and not core._bool(current_app.config.get("AUTH_GUEST_ENABLED")):
+        current_app.logger.warning(
+            f"[AUTH] Guest access turned on by {core.current_account().get('username')}: "
+            "anyone who can reach MouseSearch can now search MyAnonaMouse through this account."
+        )
 
     if data.get("regenerate_webhook_token"):
         changes["AUTH_WEBHOOK_TOKEN"] = core.ensure_webhook_token({})
