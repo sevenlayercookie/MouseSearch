@@ -189,6 +189,8 @@ ADDED_COLUMNS = {
         "download_defaults": "TEXT NOT NULL DEFAULT '{}'",
         # Set by administrators: what this user doesn't see ({"hide_flags": [8, 16], "hide_categories": ["46"]}).
         "content_limits": "TEXT NOT NULL DEFAULT '{}'",
+        # Personal notifications (accounts/notifications.py): service, url, token, events.
+        "notifications": "TEXT NOT NULL DEFAULT '{}'",
     },
     "user_identities": {
         # What to show for a linked sign-in, e.g. the provider's email address.
@@ -266,7 +268,7 @@ def _user_from_row(row: sqlite3.Row | None) -> dict | None:
     user = dict(row)
     user["enabled"] = bool(user["enabled"])
     user["has_password"] = bool(user.get("password_hash"))
-    for key in ("prefs", "download_defaults", "content_limits"):
+    for key in ("prefs", "download_defaults", "content_limits", "notifications"):
         try:
             value = json.loads(user.get(key) or "{}")
         except (TypeError, ValueError):
@@ -546,6 +548,14 @@ def set_download_defaults(user_id, mapping: dict, *, destinations: list[str]) ->
         if cursor.rowcount == 0:
             raise AccountError("User not found.")
     return cleaned
+
+
+# --------------------------------------------------------------------------- notifications
+def set_notifications(user_id, settings: dict) -> None:
+    with _lock:
+        conn = _get_conn()
+        conn.execute("UPDATE users SET notifications = ? WHERE id = ?", (json.dumps(settings or {}), int(user_id)))
+        conn.commit()
 
 
 # --------------------------------------------------------------------------- content limits

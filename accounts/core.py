@@ -132,6 +132,8 @@ ENDPOINT_CAPABILITIES: dict[str, str] = {
     # Send to Kindle: the route sends to the person's own address (administrators: the shared one too).
     "kindle_send": CAP_STATUS,
     "accounts.update_profile": CAP_ACCOUNT,
+    "accounts.save_notifications": CAP_ACCOUNT,
+    "accounts.test_notifications": CAP_ACCOUNT,
     "accounts.upload_avatar": CAP_ACCOUNT,
     "accounts.delete_avatar": CAP_ACCOUNT,
     "accounts.user_avatar": CAP_ACCOUNT,  # the route allows only your own unless you're an administrator
@@ -516,7 +518,14 @@ def client_account_payload(account: dict | None) -> dict | None:
         "theme": str((account.get("prefs") or {}).get("THEME") or ""),
         "kindle_email": account.get("kindle_email") or "",
         "kindle_auto_send": bool((account.get("prefs") or {}).get("KINDLE_AUTO_SEND")),
+        "notifications": _public_notifications(account),
     }
+
+
+def _public_notifications(account: dict) -> dict:
+    from .notifications import public
+
+    return public(account.get("notifications"))
 
 
 def avatar_url(user: dict | None) -> str:

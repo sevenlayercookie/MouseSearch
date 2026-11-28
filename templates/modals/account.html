@@ -84,6 +84,50 @@
           <label class="form-check-label" for="profile-haptics">Haptics (vibrate on taps, on phones that support it)</label>
         </div>
 
+        <h6 class="text-uppercase section-title mb-2">Notifications</h6>
+        <form id="profile-notify-form" class="mb-4" novalidate>
+          <p class="small text-body-secondary mb-2">
+            Get notified on your phone even when MouseSearch isn't open: with
+            <a href="https://ntfy.sh" target="_blank" rel="noopener noreferrer">ntfy</a>, Gotify, or any webhook.
+          </p>
+          <div class="row g-2 mb-2">
+            <div class="col-sm-4">
+              <div class="form-floating">
+                <select class="form-select" id="profile-notify-service">
+                  <option value="ntfy">ntfy</option>
+                  <option value="gotify">Gotify</option>
+                  <option value="webhook">Webhook (JSON)</option>
+                </select>
+                <label for="profile-notify-service">Service</label>
+              </div>
+            </div>
+            <div class="col-sm-8">
+              <div class="form-floating">
+                <input type="url" class="form-control" id="profile-notify-url" placeholder="https://ntfy.sh/your-topic"
+                  autocomplete="off" spellcheck="false">
+                <label for="profile-notify-url" id="profile-notify-url-label">Topic address</label>
+              </div>
+            </div>
+          </div>
+          <div class="form-floating mb-1">
+            <input type="password" class="form-control" id="profile-notify-token" placeholder="Token" autocomplete="off">
+            <label for="profile-notify-token" id="profile-notify-token-label">Access token (optional)</label>
+          </div>
+          <div class="form-text mb-2" id="profile-notify-hint"></div>
+          <div class="mb-2" id="profile-notify-events">
+            <div class="form-check"><input class="form-check-input" type="checkbox" value="requests" id="profile-notify-requests">
+              <label class="form-check-label small" for="profile-notify-requests">Decisions on my requests and problem reports</label></div>
+            <div class="form-check"><input class="form-check-input" type="checkbox" value="downloads" id="profile-notify-downloads">
+              <label class="form-check-label small" for="profile-notify-downloads">My downloads finishing</label></div>
+            <div class="form-check"><input class="form-check-input" type="checkbox" value="watches" id="profile-notify-watches">
+              <label class="form-check-label small" for="profile-notify-watches">My watches finding books</label></div>
+          </div>
+          <div class="d-flex gap-2">
+            <button type="submit" class="btn btn-sm btn-outline-primary">Save</button>
+            <button type="button" class="btn btn-sm btn-outline-secondary" id="profile-notify-test">Send a test</button>
+          </div>
+        </form>
+
         {% if KINDLE_ENABLED %}
         <h6 class="text-uppercase section-title mb-2">Send to Kindle</h6>
         <form id="profile-kindle-form" class="mb-4" novalidate>

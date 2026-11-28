@@ -1737,6 +1737,73 @@
             }
         });
 
+        // Notifications: ntfy, Gotify or a webhook of the person's own.
+        const NOTIFY_TEXT = {
+            ntfy: { url: 'Topic address', placeholder: 'https://ntfy.sh/your-topic', token: 'Access token (optional)',
+                hint: 'Pick a hard-to-guess topic name, then subscribe to it in the ntfy app.' },
+            gotify: { url: 'Gotify server', placeholder: 'https://gotify.example.com', token: 'Application token',
+                hint: 'Create an application in Gotify and paste its token.' },
+            webhook: { url: 'Webhook URL', placeholder: 'https://example.com/hook', token: 'Bearer token (optional)',
+                hint: 'MouseSearch POSTs JSON: event, title, message and details.' },
+        };
+        const notifyForm = $('profile-notify-form');
+        const syncNotifyLabels = () => {
+            const text = NOTIFY_TEXT[$('profile-notify-service').value] || NOTIFY_TEXT.ntfy;
+            $('profile-notify-url-label').textContent = text.url;
+            $('profile-notify-url').placeholder = text.placeholder;
+            const saved = profile?.notifications || {};
+            $('profile-notify-token-label').textContent = saved.has_token ? `${text.token}: saved, leave blank to keep` : text.token;
+            $('profile-notify-hint').textContent = text.hint;
+        };
+        const fillNotify = () => {
+            const saved = profile?.notifications || {};
+            $('profile-notify-service').value = saved.service || 'ntfy';
+            $('profile-notify-url').value = saved.url || '';
+            $('profile-notify-token').value = '';
+            const events = new Set(saved.url ? saved.events : ['requests', 'downloads', 'watches']);
+            document.querySelectorAll('#profile-notify-events input').forEach((box) => { box.checked = events.has(box.value); });
+            syncNotifyLabels();
+        };
+        const notifyBody = () => ({
+            service: $('profile-notify-service').value,
+            url: $('profile-notify-url').value.trim(),
+            token: $('profile-notify-token').value.trim(),
+            events: [...document.querySelectorAll('#profile-notify-events input:checked')].map((box) => box.value),
+        });
+        if (notifyForm) {
+            fillNotify();
+            $('profile-notify-service').addEventListener('change', syncNotifyLabels);
+            notifyForm.addEventListener('submit', async (event) => {
+                event.preventDefault();
+                const submit = notifyForm.querySelector('button[type="submit"]');
+                setBusy(submit, true);
+                showError(errorEl, '');
+                try {
+                    const data = await api('/api/account/notifications', { method: 'PUT', body: notifyBody() });
+                    profile = data.account || profile;
+                    fillNotify();
+                    toast(profile.notifications?.url ? 'Notifications saved.' : 'Notifications turned off.', 'success');
+                } catch (error) {
+                    showError(errorEl, error.message);
+                } finally {
+                    setBusy(submit, false);
+                }
+            });
+            $('profile-notify-test').addEventListener('click', async (event) => {
+                const button = event.currentTarget;
+                setBusy(button, true);
+                showError(errorEl, '');
+                try {
+                    const data = await api('/api/account/notifications/test', { method: 'POST', body: notifyBody() });
+                    toast(data.message, 'success');
+                } catch (error) {
+                    showError(errorEl, error.message);
+                } finally {
+                    setBusy(button, false);
+                }
+            });
+        }
+
         $('profile-kindle-form')?.addEventListener('submit', async (event) => {
             event.preventDefault();
             const submit = event.currentTarget.querySelector('button[type="submit"]');

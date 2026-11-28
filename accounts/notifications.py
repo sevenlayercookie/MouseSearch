@@ -1,0 +1,110 @@
+"""Personal notifications: each person's own ntfy, Gotify or webhook.
+
+Settings live on the user (``users.notifications``, JSON). Only fixed,
+MouseSearch-written text is sent, and nothing about the reply is shown to
+the user beyond "it worked" or the error, so a URL someone enters can't be
+used to read other services.
+"""
+from __future__ import annotations
+
+import logging
+from urllib.parse import urlparse
+
+import httpx
+
+from . import store
+
+log = logging.getLogger("app")
+
+SERVICES = {"ntfy": "ntfy", "gotify": "Gotify", "webhook": "Webhook (JSON)"}
+EVENTS = {
+    "requests": "Decisions on my requests and problem reports",
+    "downloads": "My downloads finishing",
+    "watches": "My watches finding books",
+}
+TIMEOUT = 10.0
+
+
+class NotificationError(ValueError):
+    pass
+
+
+def normalize(data: dict, existing: dict | None = None) -> dict:
+    """Validated settings from the profile form. A blank token keeps the saved one."""
+    existing = existing or {}
+    service = str(data.get("service") or "").strip().lower()
+    url = str(data.get("url") or "").strip()
+    if not url:
+        return {}  # turned off
+    if service not in SERVICES:
+        raise NotificationError("Choose ntfy, Gotify or Webhook.")
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise NotificationError("The address must start with http:// or https://.")
+    if len(url) > 500:
+        raise NotificationError("That address is too long.")
+    token = str(data.get("token") or "").strip()[:300]
+    if data.get("clear_token"):
+        token = ""
+    elif not token and existing.get("url"):
+        token = existing.get("token") or ""
+    if service == "gotify" and not token:
+        raise NotificationError("Gotify needs an application token.")
+    events = [event for event in (data.get("events") or []) if event in EVENTS]
+    return {"service": service, "url": url, "token": token, "events": events}
+
+
+def public(settings: dict | None) -> dict:
+    """Settings for the browser: never the token itself."""
+    settings = settings or {}
+    return {
+        "service": settings.get("service") or "ntfy",
+        "url": settings.get("url") or "",
+        "has_token": bool(settings.get("token")),
+        "events": list(settings.get("events") or []),
+    }
+
+
+async def send(settings: dict, *, title: str, message: str, event: str = "", data: dict | None = None) -> None:
+    """Deliver one notification; raises ``NotificationError`` if the service refuses it."""
+    service, url, token = settings.get("service"), settings.get("url"), settings.get("token") or ""
+    try:
+        async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=False) as client:
+            if service == "ntfy":
+                # Title as a query parameter: headers can't carry every book title's characters.
+                headers = {"Authorization": f"Bearer {token}"} if token else {}
+                response = await client.post(url, content=message.encode("utf-8"), headers=headers,
+                                             params={"title": title, "tags": "books"})
+            elif service == "gotify":
+                target = url.rstrip("/")
+                if not target.endswith("/message"):
+                    target += "/message"
+                response = await client.post(target, json={"title": title, "message": message, "priority": 5},
+                                             headers={"X-Gotify-Key": token})
+            else:
+                headers = {"Authorization": f"Bearer {token}"} if token else {}
+                response = await client.post(url, json={"source": "MouseSearch", "event": event, "title": title,
+                                                        "message": message, "details": data or {}}, headers=headers)
+    except httpx.HTTPError as exc:
+        raise NotificationError(f"Couldn't reach {urlparse(url).netloc}: {exc.__class__.__name__}.") from exc
+    if response.status_code >= 400:
+        raise NotificationError(f"{urlparse(url).netloc} answered {response.status_code}.")
+
+
+async def notify_user(user_id, event: str, *, title: str, message: str, data: dict | None = None) -> bool:
+    """Send ``event`` to this user if they set up notifications and chose it. Never raises."""
+    if not user_id or event not in EVENTS:
+        return False
+    try:
+        user = store.get_user(user_id)
+    except Exception:
+        return False
+    settings = (user or {}).get("notifications") or {}
+    if not user or not user.get("enabled") or not settings.get("url") or event not in (settings.get("events") or []):
+        return False
+    try:
+        await send(settings, title=title, message=message, event=event, data=data)
+    except Exception as exc:
+        log.warning(f"[NOTIFY] Couldn't notify {user.get('username')} ({event}): {exc}")
+        return False
+    return True

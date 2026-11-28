@@ -12,7 +12,7 @@ from typing import Any, Awaitable, Callable
 
 from quart import Blueprint, current_app, jsonify, request
 
-from . import core, store
+from . import core, notifications, store
 from .permissions import CAP_ADMIN, content_blocked, has_capability
 
 book_requests_bp = Blueprint("book_requests", __name__, url_prefix="/api/requests")
@@ -28,6 +28,14 @@ _approval_locks: dict[int, asyncio.Lock] = {}
 def configure(*, lookup_torrent: LookupFn, download: DownloadFn, notify: NotifyFn, announce: NotifyFn | None = None) -> None:
     """``announce(event, item)`` tells the outside world (e.g. a webhook) about new requests."""
     _hooks.update(lookup=lookup_torrent, download=download, notify=notify, announce=announce)
+
+
+def tell_requester(item: dict, title: str, message: str) -> None:
+    """The requester's own notifications (ntfy, Gotify, …), after the response."""
+    if item.get("user_id"):
+        current_app.add_background_task(notifications.notify_user, item["user_id"], "requests",
+                                        title=title, message=message,
+                                        data={"request_id": item.get("id"), "torrent_id": item.get("torrent_id")})
 
 
 def announce(event: str, item: dict) -> None:
@@ -249,6 +257,7 @@ async def approve_request(request_id: int):
         await _notify({"event": "toast", "type": "success",
                        "message": f"Your request for '{updated['title']}' was approved and is downloading."},
                       user_ids={updated["user_id"]})
+        tell_requester(updated, "Request approved", f"'{updated['title']}' was approved and is downloading.")
     await _notify({"event": "book-request", "action": "approved", "request_id": request_id}, admins=True)
     return jsonify({"request": public_request(updated, for_admin=True), "result": result,
                     "message": f"Approved — '{updated['title']}' was sent to the torrent client."})
@@ -274,6 +283,7 @@ async def reject_request(request_id: int):
         await _notify({"event": "toast", "type": "warning",
                        "message": f"Your request for '{updated['title']}' was declined{reason}."},
                       user_ids={updated["user_id"]})
+        tell_requester(updated, "Request declined", f"'{updated['title']}' was declined{reason}.")
     await _notify({"event": "book-request", "action": "rejected", "request_id": request_id}, admins=True)
     return jsonify({"request": public_request(updated, for_admin=True), "message": "Request declined."})
 
@@ -301,6 +311,7 @@ async def resolve_problem(request_id: int):
         await _notify({"event": "toast", "type": "success",
                        "message": f"Your report about '{updated['title']}' was resolved{reply}"},
                       user_ids={updated["user_id"]})
+        tell_requester(updated, "Problem resolved", f"Your report about '{updated['title']}' was resolved{reply}")
     await _notify({"event": "book-request", "action": "resolved", "request_id": request_id}, admins=True)
     return jsonify({"request": public_request(updated, for_admin=True), "message": "Marked resolved."})
 

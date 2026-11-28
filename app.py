@@ -49,6 +49,7 @@ from watches import runner as watch_runner, store as watch_store
 from watches.routes import watches_bp
 from accounts import book_requests as account_requests, core as accounts, routes as account_routes, store as account_store
 from accounts import oauth as account_oauth, passkeys as account_passkeys
+from accounts import notifications as account_notifications
 from accounts.permissions import content_blocked, content_limits, has_content_limits
 from accounts.permissions import CAP_ADMIN, CAP_DOWNLOAD, CAP_REQUEST, CAP_STATUS, POLICY_UNRESTRICTED, direct_download_decision, has_capability
 
@@ -2615,6 +2616,7 @@ async def monitor_downloads_loop():
                             **_get_torrent_metadata_summary(h),
                         )
                 schedule_kindle_auto_send(h, monitoring_state.get(h, {}).get("book"))
+                notify_download_finished(monitoring_state.get(h, {}).get("book"))
                 if h in monitoring_state:
                     del monitoring_state[h]
                 
@@ -7561,6 +7563,23 @@ def kindle_auto_send_target(book_info: dict | None) -> tuple[bool, str, dict | N
     if owner and not has_capability(owner, CAP_ADMIN):
         return False, "", owner  # someone else's book: never to the shared Kindle
     return kindle_auto_send_enabled(), "", owner
+
+
+_personal_notification_tasks: set[asyncio.Task] = set()
+
+
+def notify_download_finished(book_info: dict | None) -> None:
+    """Tell whoever a download was for that it finished (their own notifications, if they want them)."""
+    owner = download_owner(book_info)
+    if not owner:
+        return
+    title = str((book_info or {}).get("title") or "Your book").strip()
+    task = asyncio.create_task(account_notifications.notify_user(
+        owner["id"], "downloads", title="Download finished", message=f"'{title}' finished downloading.",
+        data={"title": title, "author": (book_info or {}).get("author") or ""},
+    ))
+    _personal_notification_tasks.add(task)
+    task.add_done_callback(_personal_notification_tasks.discard)
 
 
 def schedule_kindle_auto_send(hash_val: str, book_info: dict | None) -> None:

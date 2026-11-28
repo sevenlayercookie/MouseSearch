@@ -15,7 +15,7 @@ from quart import Blueprint, current_app, g, jsonify, redirect, render_template,
 
 from datetime import timedelta
 
-from . import core, oauth, store
+from . import core, notifications, oauth, store
 from .permissions import (
     DOWNLOAD_POLICIES,
     POLICY_LABELS,
@@ -219,6 +219,36 @@ async def update_profile():
     except store.AccountError as exc:
         return _error(str(exc))
     return jsonify({"status": "success", "account": core.client_account_payload(store.get_user(account["id"]))})
+
+
+@accounts_bp.route("/api/account/notifications", methods=["PUT"])
+async def save_notifications():
+    """The signed-in person's own ntfy / Gotify / webhook (empty address = off)."""
+    account = core.current_account()
+    data = await _json_body()
+    user = store.get_user(account["id"]) or {}
+    try:
+        settings = notifications.normalize(data, user.get("notifications"))
+    except notifications.NotificationError as exc:
+        return _error(str(exc))
+    store.set_notifications(account["id"], settings)
+    return jsonify({"status": "success", "account": core.client_account_payload(store.get_user(account["id"]))})
+
+
+@accounts_bp.route("/api/account/notifications/test", methods=["POST"])
+async def test_notifications():
+    account = core.current_account()
+    data = await _json_body()
+    user = store.get_user(account["id"]) or {}
+    try:
+        settings = notifications.normalize(data, user.get("notifications"))
+        if not settings:
+            return _error("Enter an address first.")
+        await notifications.send(settings, title="MouseSearch", event="test",
+                                 message=f"Notifications for {account.get('display_name') or account['username']} work.")
+    except notifications.NotificationError as exc:
+        return _error(str(exc), 502)
+    return jsonify({"status": "success", "message": "Sent a test notification."})
 
 
 @accounts_bp.route("/api/account/avatar", methods=["POST"])

@@ -3,6 +3,8 @@
 Everything that would reach MyAnonaMouse or a torrent client is patched out.
 """
 import asyncio
+import json
+import httpx
 import copy
 import tempfile
 import unittest
@@ -11,7 +13,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import app as app_module
-from accounts import book_requests, core, store
+from accounts import book_requests, core, notifications, store
 from accounts.permissions import direct_download_decision
 
 PASSWORD = "correct horse"
@@ -607,6 +609,85 @@ class ContentLimitTests(AppAuthTestCase):
             response = await client.get("/mam/autosuggest?q=dune")
         self.assertEqual(await response.get_json(), [])
         cookie.assert_not_awaited()
+
+
+class PersonalNotificationTests(AppAuthTestCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.sent = []
+
+        def handler(request):
+            self.sent.append(request)
+            return httpx.Response(200)
+
+        real_client = httpx.AsyncClient
+        self.client_patch = patch.object(notifications.httpx, "AsyncClient",
+                                         lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw))
+        self.client_patch.start()
+
+    async def asyncTearDown(self):
+        self.client_patch.stop()
+        await super().asyncTearDown()
+
+    async def test_settings_are_checked_and_the_token_stays_on_the_server(self):
+        self.add_user("kid")
+        client = await self.sign_in("kid")
+        for bad in ({"service": "gotify", "url": "https://gotify.example"}, {"service": "ntfy", "url": "ftp://x"},
+                    {"service": "sms", "url": "https://x.example"}):
+            with self.subTest(bad=bad):
+                self.assertEqual((await client.put("/api/account/notifications", json=bad, headers=SAME_ORIGIN)).status_code, 400)
+        ok = await client.put("/api/account/notifications", headers=SAME_ORIGIN, json={
+            "service": "ntfy", "url": "https://ntfy.example/kid-books", "token": "tk_secret", "events": ["requests", "nope"]})
+        saved = (await ok.get_json())["account"]["notifications"]
+        self.assertEqual(saved, {"service": "ntfy", "url": "https://ntfy.example/kid-books", "has_token": True, "events": ["requests"]})
+        self.assertNotIn("tk_secret", await ok.get_data(as_text=True))
+        # Saving again without a token keeps it; an empty address turns notifications off.
+        await client.put("/api/account/notifications", headers=SAME_ORIGIN,
+                         json={"service": "ntfy", "url": "https://ntfy.example/kid-books", "events": ["downloads"]})
+        self.assertEqual(store.get_user_by_username("kid")["notifications"]["token"], "tk_secret")
+        off = await client.put("/api/account/notifications", json={"url": ""}, headers=SAME_ORIGIN)
+        self.assertEqual((await off.get_json())["account"]["notifications"]["url"], "")
+
+    async def test_each_service_gets_its_own_format(self):
+        await notifications.send({"service": "ntfy", "url": "https://ntfy.example/t", "token": "abc"},
+                                 title="Request approved", message="'Ü Book' was approved.")
+        await notifications.send({"service": "gotify", "url": "https://gotify.example/", "token": "gt"},
+                                 title="T", message="M")
+        await notifications.send({"service": "webhook", "url": "https://hook.example/x", "token": ""},
+                                 title="T", message="M", event="downloads", data={"title": "Book"})
+        ntfy, gotify, hook = self.sent
+        self.assertEqual(ntfy.url.params["title"], "Request approved")
+        self.assertEqual(ntfy.headers["Authorization"], "Bearer abc")
+        self.assertEqual(ntfy.content.decode(), "'Ü Book' was approved.")
+        self.assertEqual(str(gotify.url), "https://gotify.example/message")
+        self.assertEqual(gotify.headers["X-Gotify-Key"], "gt")
+        self.assertEqual(json.loads(hook.content)["event"], "downloads")
+        self.assertEqual(json.loads(hook.content)["title"], "T")
+        self.assertEqual(json.loads(hook.content)["details"], {"title": "Book"})
+
+    async def test_requesters_hear_about_decisions_they_chose(self):
+        kid = self.add_user("kid", policy="approval")
+        store.set_notifications(kid["id"], {"service": "ntfy", "url": "https://ntfy.example/kid", "token": "",
+                                            "events": ["requests"]})
+        client = await self.sign_in("kid")
+        self.remember(tid="101")
+        item = (await (await client.post("/api/requests", json={"id": "101"}, headers=SAME_ORIGIN)).get_json())["request"]
+        admin = await self.sign_in("admin", self.app.test_client())
+        await admin.post(f"/api/requests/{item['id']}/reject", json={"note": "Not now"}, headers=SAME_ORIGIN)
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("declined (Not now)", self.sent[0].content.decode())
+        # Events they didn't choose aren't sent.
+        self.assertFalse(await notifications.notify_user(kid["id"], "downloads", title="x", message="y"))
+
+    async def test_download_owner_hears_it_finished(self):
+        kid = self.add_user("kid")
+        store.set_notifications(kid["id"], {"service": "ntfy", "url": "https://ntfy.example/kid", "token": "",
+                                            "events": ["downloads"]})
+        async with self.app.app_context():
+            app_module.notify_download_finished({"title": "Free Book", "added_by": "kid"})
+            app_module.notify_download_finished({"title": "Admin Book", "added_by": ""})
+            await asyncio.gather(*app_module._personal_notification_tasks)
+        self.assertEqual([r.content.decode() for r in self.sent], ["'Free Book' finished downloading."])
 
 
 class PersonalKindleTests(AppAuthTestCase):

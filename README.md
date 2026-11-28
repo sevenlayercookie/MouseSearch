@@ -628,6 +628,8 @@ Only administrators choose where downloads go. Users and guests don't see the ca
 
 With sign-in on, everyone's display choices are their own and follow them to any device: sort order, the details shown on result cards, default search filters, light/dark theme and haptics. **Profile & preferences** in the account menu sets a display name, a profile picture (shown on the account menu; cropped to a square and shrunk in the browser before upload, which also drops photo metadata such as location) and the theme and haptics. Administrators see everyone's pictures in **Settings → Users** and can remove them.
 
+**Notifications:** each person can connect their own [ntfy](https://ntfy.sh) topic, Gotify server or webhook (JSON: `event`, `title`, `message`, `details`) and pick what they hear about: decisions on their requests and problem reports, their downloads (including approved requests) finishing, and their watches finding books. **Send a test** checks it. MouseSearch only sends its own fixed text to that address; administrators' notifications about new requests still use the [automatic-task webhook](#auto-task-webhook-templates).
+
 New users, guests and anyone who hasn't chosen yet get the shared defaults. An administrator sets those with **Make my choices the default for everyone** in their own Profile. While sign-in is off there's only the shared setting, as before.
 
 ### Guest access
