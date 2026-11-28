@@ -371,7 +371,9 @@
         const text = DIALOG_TEXT[kind];
         pendingRequest = { kind, downloadData, button };
         $('requestBookModalLabel').innerHTML = text.heading;
-        $('request-book-note-label').textContent = text.label;
+        $('request-book-note-label').textContent = account?.guest && kind === 'request'
+            ? 'Your name, and a note for the administrator (optional)'
+            : text.label;
         $('request-book-submit').textContent = text.submit;
         $('request-book-title').textContent = downloadData.title || 'Unknown title';
         $('request-book-author').textContent = downloadData.author ? `by ${downloadData.author}` : '';
@@ -418,47 +420,51 @@
     function initRequestFlow() {
         if (!authEnabled || isAdmin) return;
 
+        const guest = !!account?.guest;
+        const canRequest = caps.has('request');
+        const SIGN_IN_HTML = '<i class="bi bi-box-arrow-in-right me-1"></i> Sign in to get this';
+        if (guest) {
+            // A guest's download button for a book they can't get takes them to sign in.
+            window.addEventListener('click', (event) => {
+                if (!event.target.closest('#detail-download-btn[data-guest-sign-in="1"]')) return;
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                window.location.href = `${BASE}/login`;
+            }, true);
+        }
+
         // Browse only: the details modal's download button becomes a way to sign in.
-        if (!caps.has('request')) {
-            const guest = !!account?.guest;
+        if (!canRequest && !caps.has('download')) {
             $('bookDetailsModal')?.addEventListener('shown.bs.modal', () => {
                 const modalBtn = $('detail-download-btn');
                 if (!modalBtn) return;
                 modalBtn.disabled = !guest;
-                modalBtn.innerHTML = guest
-                    ? '<i class="bi bi-box-arrow-in-right me-1"></i> Sign in to get this'
-                    : '<i class="bi bi-eye me-1"></i> Browse only';
+                modalBtn.innerHTML = guest ? SIGN_IN_HTML : '<i class="bi bi-eye me-1"></i> Browse only';
                 modalBtn.dataset.guestSignIn = guest ? '1' : '';
             });
-            if (guest) {
-                window.addEventListener('click', (event) => {
-                    if (!event.target.closest('#detail-download-btn[data-guest-sign-in="1"]')) return;
-                    event.preventDefault();
-                    event.stopImmediatePropagation();
-                    window.location.href = `${BASE}/login`;
-                }, true);
-            }
             return;
         }
 
-        // Anyone who can request can also report a problem with a book.
-        $('bookDetailsModal')?.addEventListener('shown.bs.modal', () => {
-            const link = $('detail-report-problem');
-            const torrentId = $('bookDetailsModal').dataset.currentTorrentId;
-            if (!link) return;
-            link.classList.toggle('d-none', !torrentId);
-            link.dataset.id = torrentId || '';
-        });
-        $('detail-report-problem')?.addEventListener('click', (event) => {
-            const torrentId = event.currentTarget.dataset.id;
-            if (!torrentId) return;
-            const data = resultData(torrentId) || {};
-            offerProblemReport({
-                id: torrentId,
-                title: data.title || $('detail-title')?.textContent.trim() || '',
-                author: $('detail-authors')?.textContent.trim() || '',
+        // Anyone with an account who can request can also report a problem with a book.
+        if (caps.has('account')) {
+            $('bookDetailsModal')?.addEventListener('shown.bs.modal', () => {
+                const link = $('detail-report-problem');
+                const torrentId = $('bookDetailsModal').dataset.currentTorrentId;
+                if (!link) return;
+                link.classList.toggle('d-none', !torrentId);
+                link.dataset.id = torrentId || '';
             });
-        });
+            $('detail-report-problem')?.addEventListener('click', (event) => {
+                const torrentId = event.currentTarget.dataset.id;
+                if (!torrentId) return;
+                const data = resultData(torrentId) || {};
+                offerProblemReport({
+                    id: torrentId,
+                    title: data.title || $('detail-title')?.textContent.trim() || '',
+                    author: $('detail-authors')?.textContent.trim() || '',
+                });
+            });
+        }
 
         // Buttons the server marked "Request" open the request form directly
         // instead of the download confirmation.
@@ -478,7 +484,13 @@
             const listBtn = document.querySelector(`.add-to-client-button[data-id="${CSS.escape(torrentId)}"]`);
             const data = resultData(torrentId);
             const needsRequest = data ? !data.can_download : (!caps.has('download') || listBtn?.dataset.requiresRequest === '1');
-            if (needsRequest) {
+            modalBtn.dataset.guestSignIn = '';
+            if (needsRequest && !canRequest) {
+                // A guest who may download only some books (freeleech).
+                modalBtn.dataset.guestSignIn = '1';
+                modalBtn.disabled = false;
+                modalBtn.innerHTML = SIGN_IN_HTML;
+            } else if (needsRequest) {
                 modalBtn.dataset.requiresRequest = '1';
                 modalBtn.dataset.id = torrentId;
                 modalBtn.dataset.title = listBtn?.dataset.title || $('detail-title')?.textContent || '';
@@ -664,7 +676,7 @@
     }
 
     async function refreshRequests() {
-        if (!authEnabled || !caps.has('request')) return;
+        if (!authEnabled || !caps.has('request') || !caps.has('account')) return;
         try {
             const query = requestFilter ? `?status=${encodeURIComponent(requestFilter)}` : '';
             const data = await api(`/api/requests${query}`);
@@ -816,7 +828,17 @@
         $('auth-guest-enabled').checked = !!s.AUTH_GUEST_ENABLED;
         $('auth-guest-searches').value = s.AUTH_GUEST_SEARCHES_PER_HOUR;
         $('auth-guest-show-status').checked = !!s.AUTH_GUEST_SHOW_STATUS;
+        $('auth-guest-allow-requests').checked = !!s.AUTH_GUEST_ALLOW_REQUESTS;
+        $('auth-guest-requests').value = s.AUTH_GUEST_REQUESTS_PER_HOUR;
+        $('auth-guest-allow-downloads').checked = !!s.AUTH_GUEST_DOWNLOAD_POLICY;
+        $('auth-guest-freeleech-only').checked = s.AUTH_GUEST_DOWNLOAD_POLICY !== 'unrestricted';
+        $('auth-guest-downloads').value = s.AUTH_GUEST_DOWNLOADS_PER_HOUR;
         syncGuestFields();
+    }
+
+    function guestDownloadPolicy() {
+        if (!$('auth-guest-allow-downloads').checked) return '';
+        return $('auth-guest-freeleech-only').checked ? 'freeleech' : 'unrestricted';
     }
 
     function syncGuestFields() {
@@ -825,10 +847,25 @@
         $('auth-guest-enabled').disabled = !signInOn && !guestOn;
         $('auth-guest-warning').classList.toggle('d-none', !guestOn);
         $('auth-guest-limits').querySelectorAll('input').forEach((input) => { input.disabled = !guestOn; });
+        const requestsOn = $('auth-guest-allow-requests').checked;
+        const downloads = guestDownloadPolicy();
+        if (guestOn) {
+            $('auth-guest-requests').disabled = !requestsOn;
+            $('auth-guest-freeleech-only').disabled = !downloads;
+            $('auth-guest-downloads').disabled = !downloads;
+        }
+        $('auth-guest-download-warning').classList.toggle('d-none', !guestOn || !downloads);
+        $('auth-guest-download-ratio').textContent = downloads === 'unrestricted'
+            ? 'and use up your MyAnonaMouse upload credit'
+            : "and you'll have to seed everything they download";
+        const can = ['search and read book details'];
+        if (requestsOn) can.push('request books');
+        if (downloads) can.push(downloads === 'freeleech' ? 'download freeleech books' : 'download any book');
+        const list = can.length > 1 ? `${can.slice(0, -1).join(', ')} and ${can[can.length - 1]}` : can[0];
         $('auth-guest-status-line').textContent = !signInOn
             ? 'Turn on sign-in first. While sign-in is off, everyone already has full access.'
             : guestOn
-                ? 'On: people who aren\'t signed in can search and read book details. They can\'t download, request or see any settings.'
+                ? `On: people who aren't signed in can ${list}. They can't see any settings.`
                 : 'Off: everyone has to sign in. Turn this on to let visitors search and read book details without an account.';
     }
 
@@ -1192,11 +1229,31 @@
             AUTH_GUEST_ENABLED: $('auth-guest-enabled').checked,
             AUTH_GUEST_SEARCHES_PER_HOUR: $('auth-guest-searches').value,
             AUTH_GUEST_SHOW_STATUS: $('auth-guest-show-status').checked,
+            AUTH_GUEST_ALLOW_REQUESTS: $('auth-guest-allow-requests').checked,
+            AUTH_GUEST_REQUESTS_PER_HOUR: $('auth-guest-requests').value,
+            AUTH_GUEST_DOWNLOAD_POLICY: guestDownloadPolicy(),
+            AUTH_GUEST_DOWNLOADS_PER_HOUR: $('auth-guest-downloads').value,
         };
         if (body.AUTH_GUEST_ENABLED && !authSettings?.settings.AUTH_GUEST_ENABLED
             && !window.confirm('Turn on guest access?\n\nAnyone who can reach MouseSearch will be able to search MyAnonaMouse '
                 + 'through your account without signing in. MyAnonaMouse holds you responsible for how your account is used.\n\n'
                 + 'Only do this on a private network or behind a reverse proxy that limits who gets in.')) {
+            return;
+        }
+        const guestsOn = body.AUTH_GUEST_ENABLED;
+        if (guestsOn && body.AUTH_GUEST_DOWNLOAD_POLICY
+            && body.AUTH_GUEST_DOWNLOAD_POLICY !== (authSettings?.settings.AUTH_GUEST_DOWNLOAD_POLICY || '')
+            && !window.confirm((body.AUTH_GUEST_DOWNLOAD_POLICY === 'unrestricted'
+                ? 'Let guests download any book?\n\nAnyone who can reach MouseSearch will be able to add torrents to your '
+                    + 'torrent client without signing in, using up your MyAnonaMouse upload credit. '
+                : 'Let guests download freeleech books?\n\nAnyone who can reach MouseSearch will be able to add torrents to your '
+                    + 'torrent client without signing in, and you\'ll have to seed them. ')
+                + 'MyAnonaMouse holds you responsible for how your account is used.')) {
+            return;
+        }
+        if (guestsOn && body.AUTH_GUEST_ALLOW_REQUESTS && !authSettings?.settings.AUTH_GUEST_ALLOW_REQUESTS
+            && !window.confirm('Let guests request books?\n\nAnyone who can reach MouseSearch will be able to send you '
+                + 'requests without signing in. Nothing is downloaded until you approve a request.')) {
             return;
         }
         const wasEnabled = !!authSettings?.settings.AUTH_ENABLED;
@@ -1261,6 +1318,9 @@
         });
         $('auth-settings-save').addEventListener('click', saveAuthSettings);
         $('auth-guest-enabled').addEventListener('change', syncGuestFields);
+        ['auth-guest-allow-requests', 'auth-guest-allow-downloads', 'auth-guest-freeleech-only'].forEach((id) => {
+            $(id).addEventListener('change', syncGuestFields);
+        });
         $('auth-webhook-copy').addEventListener('click', async () => {
             try {
                 await navigator.clipboard.writeText($('auth-webhook-example').value);

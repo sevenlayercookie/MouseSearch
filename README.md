@@ -622,12 +622,16 @@ MAM download links work without signing in to MAM, so search results only includ
 
 ### Guest access
 
-**Settings → Users → Guest access** lets people who aren't signed in search and read book details, with no account. It's off by default and only available while sign-in is on. Guests can't download, request or see settings; they get a **Sign in** button instead.
+**Settings → Users → Guest access** lets people who aren't signed in search and read book details, with no account. It's off by default and only available while sign-in is on. Guests never see settings, account pages or other people's requests; they get a **Sign in** button instead.
 
-Guests search MyAnonaMouse through your account, so only turn this on for a private network or behind a reverse proxy that limits who gets in. You can limit it:
+Guests act through your MyAnonaMouse account, so only turn this on for a private network or behind a reverse proxy that limits who gets in. Each permission is a separate switch, off by default, and MouseSearch asks you to confirm before turning one on:
 
 - **Guest searches per hour** (default 30), shared by all guests together. Guests don't get search suggestions as they type, since each would be a MyAnonaMouse request.
 - **Show guests which books are already downloaded**, and the torrent client's status. Off by default, so guests don't see what you've downloaded.
+- **Let guests request books**, with **guest requests per hour** (default 10). Guest requests wait in **Book requests** under the name `guest`, like anyone else's. The request form asks guests for their name in the note. Guests aren't told when a request is approved, and can't cancel requests or report problems.
+- **Let guests download**, **freeleech books only** (recommended) or any book, with **guest downloads per hour** (default 5). Guest downloads go to the default category for the book's type, and guests never spend personal freeleech wedges. With freeleech only, other books offer a request (if guest requests are on) or **Sign in**.
+
+Every limit is shared by all guests together, `0` means no limit, and the counts reset when MouseSearch restarts.
 
 ### Book requests
 
@@ -709,7 +713,7 @@ python -m accounts disable-auth             # turn sign-in off, then restart Mou
 - The session cookie is `HttpOnly` and `SameSite=Lax` (and `Secure` over HTTPS), and state-changing requests must come from MouseSearch's own address. Behind a proxy that rewrites the `Host` header, forward `X-Forwarded-Host` or list your address under **Extra trusted addresses** (`AUTH_TRUSTED_ORIGINS`).
 - Accounts, passkeys and linked sign-ins live in `DATA_PATH/users.db`; sign-in provider settings (including their client secrets) are in `config.json`.
 
-Sign-in settings can also be set as environment variables (values saved from the UI take precedence): `AUTH_ENABLED`, `AUTH_PUBLIC_URL`, `AUTH_PASSKEYS_ENABLED` (default `true`), `AUTH_GUEST_ENABLED` (default `false`), `AUTH_GUEST_SEARCHES_PER_HOUR` (default `30`, `0` for no limit), `AUTH_GUEST_SHOW_STATUS` (default `false`), `AUTH_SESSION_DAYS` (default `30`), `AUTH_DEFAULT_DOWNLOAD_POLICY` (`unrestricted`, `freeleech` or `approval`; default `approval`), `AUTH_PROXY_ENABLED`, `AUTH_PROXY_HEADER`, `AUTH_PROXY_TRUSTED_NETWORKS`, `AUTH_PROXY_AUTO_CREATE`, `AUTH_PROXY_LOGOUT_URL`, `AUTH_TRUSTED_ORIGINS`.
+Sign-in settings can also be set as environment variables (values saved from the UI take precedence): `AUTH_ENABLED`, `AUTH_PUBLIC_URL`, `AUTH_PASSKEYS_ENABLED` (default `true`), `AUTH_GUEST_ENABLED` (default `false`), `AUTH_GUEST_SEARCHES_PER_HOUR` (default `30`, `0` for no limit), `AUTH_GUEST_SHOW_STATUS` (default `false`), `AUTH_GUEST_ALLOW_REQUESTS` (default `false`), `AUTH_GUEST_REQUESTS_PER_HOUR` (default `10`), `AUTH_GUEST_DOWNLOAD_POLICY` (blank for none, `freeleech` or `unrestricted`; default blank), `AUTH_GUEST_DOWNLOADS_PER_HOUR` (default `5`), `AUTH_SESSION_DAYS` (default `30`), `AUTH_DEFAULT_DOWNLOAD_POLICY` (`unrestricted`, `freeleech` or `approval`; default `approval`), `AUTH_PROXY_ENABLED`, `AUTH_PROXY_HEADER`, `AUTH_PROXY_TRUSTED_NETWORKS`, `AUTH_PROXY_AUTO_CREATE`, `AUTH_PROXY_LOGOUT_URL`, `AUTH_TRUSTED_ORIGINS`.
 
 ---
 

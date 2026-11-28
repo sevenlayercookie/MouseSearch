@@ -1133,6 +1133,50 @@
                   </label>
                 </div>
               </div>
+
+              <div class="col-12 border-top pt-2 mt-2">
+                <div class="form-check form-switch">
+                  <input class="form-check-input" type="checkbox" role="switch" id="auth-guest-allow-requests">
+                  <label class="form-check-label fw-semibold" for="auth-guest-allow-requests">Let guests request books</label>
+                </div>
+                <div class="form-text mt-0 mb-1">
+                  Requests wait in your <em>Book requests</em> list for you to approve. Guests aren't told the outcome.
+                </div>
+              </div>
+              <div class="col-sm-6">
+                <div class="form-floating">
+                  <input type="number" class="form-control" id="auth-guest-requests" min="0" max="1000" placeholder="Requests">
+                  <label for="auth-guest-requests">Guest requests per hour</label>
+                </div>
+              </div>
+              <div class="col-sm-6 small text-body-secondary">Shared by all guests together. 0 means no limit.</div>
+
+              <div class="col-12 border-top pt-2 mt-2">
+                <div class="form-check form-switch">
+                  <input class="form-check-input" type="checkbox" role="switch" id="auth-guest-allow-downloads">
+                  <label class="form-check-label fw-semibold" for="auth-guest-allow-downloads">Let guests download</label>
+                </div>
+                <div class="form-check ms-4">
+                  <input class="form-check-input" type="checkbox" id="auth-guest-freeleech-only">
+                  <label class="form-check-label" for="auth-guest-freeleech-only">Freeleech books only (recommended)</label>
+                </div>
+                <div class="form-text mt-0 mb-1">
+                  Downloads go straight to your torrent client, in the default category for the book's type.
+                  Guests never spend your personal freeleech wedges.
+                </div>
+                <div class="alert alert-danger small mb-1 mt-2 d-none" id="auth-guest-download-warning" role="alert">
+                  <i class="bi bi-exclamation-octagon me-1"></i>
+                  <strong>Anyone who can reach MouseSearch</strong> can now add torrents to your torrent client
+                  <span id="auth-guest-download-ratio">and use up your MyAnonaMouse upload credit</span>.
+                </div>
+              </div>
+              <div class="col-sm-6">
+                <div class="form-floating">
+                  <input type="number" class="form-control" id="auth-guest-downloads" min="0" max="1000" placeholder="Downloads">
+                  <label for="auth-guest-downloads">Guest downloads per hour</label>
+                </div>
+              </div>
+              <div class="col-sm-6 small text-body-secondary">Shared by all guests together. 0 means no limit.</div>
             </div>
           </div>
 

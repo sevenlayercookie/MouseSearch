@@ -270,7 +270,7 @@
               <i class="bi bi-sliders me-2"></i>Filters & Advanced
               <span class="badge bg-secondary ms-1 rounded-pill" id="filter-count" style="display:none;">0</span>
             </button>
-            {% if AUTH_ENABLED and CURRENT_ACCOUNT and 'request' in CURRENT_ACCOUNT.capabilities %}
+            {% if AUTH_ENABLED and CURRENT_ACCOUNT and 'request' in CURRENT_ACCOUNT.capabilities and 'account' in CURRENT_ACCOUNT.capabilities %}
             <button class="btn btn-outline-secondary" type="button" data-bs-toggle="offcanvas"
               data-bs-target="#requestsOffcanvas" aria-controls="requestsOffcanvas" id="requests-open-button">
               <i class="bi bi-inbox me-2"></i>{{ 'Book requests' if IS_ADMIN else 'My requests' }}

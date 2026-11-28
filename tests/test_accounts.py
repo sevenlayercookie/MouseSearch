@@ -834,7 +834,8 @@ class HardcoverLinkTests(AppAuthTestCase):
 class GuestAccessTests(AppAuthTestCase):
     async def asyncSetUp(self):
         await super().asyncSetUp()
-        core.guest_search_limit.reset()
+        for limit in (core.guest_search_limit, core.guest_request_limit, core.guest_download_limit):
+            limit.reset()
         self.app.config["AUTH_GUEST_ENABLED"] = True
 
     async def test_off_by_default(self):
@@ -933,6 +934,126 @@ class GuestAccessTests(AppAuthTestCase):
         self.assertTrue(settings["AUTH_GUEST_ENABLED"])
         self.assertEqual(settings["AUTH_GUEST_SEARCHES_PER_HOUR"], 12)
         self.assertTrue(saved["AUTH_GUEST_SHOW_STATUS"])
+
+    async def test_guest_requests_and_downloads_are_off_by_default(self):
+        self.assertFalse(core.CONFIG_DEFAULTS["AUTH_GUEST_ALLOW_REQUESTS"])
+        self.assertEqual(core.CONFIG_DEFAULTS["AUTH_GUEST_DOWNLOAD_POLICY"], "")
+
+    async def test_admin_can_let_guests_request_books(self):
+        self.app.config["AUTH_GUEST_ALLOW_REQUESTS"] = True
+        self.remember(tid="101")
+        me = (await (await self.client.get("/api/account/me")).get_json())["account"]
+        self.assertEqual(sorted(me["capabilities"]), ["browse", "request"])
+        # Not freeleech and no downloads: /client/add offers a request instead.
+        offer = await self.client.post("/client/add", json={"id": "101"}, headers=SAME_ORIGIN)
+        self.assertEqual(offer.status_code, 403)
+        self.assertEqual((await offer.get_json())["status"], "request_required")
+        self.assertTrue((await offer.get_json())["can_request"])
+
+        sent = await self.client.post("/api/requests", json={"id": "101", "note": "From Sam"}, headers=SAME_ORIGIN)
+        self.assertEqual(sent.status_code, 201, await sent.get_data(as_text=True))
+        [item] = store.list_requests()
+        self.assertIsNone(item["user_id"])
+        self.assertEqual((item["username"], item["note"]), ("guest", "From Sam"))
+        # Guests share one identity, so another guest asking for the same book adds nothing.
+        again = await self.client.post("/api/requests", json={"id": "101"}, headers=SAME_ORIGIN)
+        self.assertEqual(again.status_code, 200)
+        self.assertIn("Someone already requested", (await again.get_json())["message"])
+        self.assertEqual(len(store.list_requests()), 1)
+
+        # They still can't list, cancel or report problems.
+        self.assertEqual((await self.client.get("/api/requests")).status_code, 403)
+        cancel = await self.client.post(f"/api/requests/{item['id']}/cancel", headers=SAME_ORIGIN)
+        self.assertEqual(cancel.status_code, 404)
+        problem = await self.client.post("/api/requests", json={"id": "101", "kind": "problem", "note": "Bad"},
+                                         headers=SAME_ORIGIN)
+        self.assertEqual(problem.status_code, 403)
+        self.add_mock.assert_not_awaited()
+
+        admin = await self.sign_in("admin", self.app.test_client())
+        listed = (await (await admin.get("/api/requests?status=pending")).get_json())["requests"]
+        self.assertEqual([(r["username"], r["mine"]) for r in listed], [("guest", False)])
+
+    async def test_guest_requests_share_an_hourly_limit(self):
+        self.app.config.update(AUTH_GUEST_ALLOW_REQUESTS=True, AUTH_GUEST_REQUESTS_PER_HOUR=1)
+        self.remember(tid="101")
+        self.remember(tid="102")
+        first = await self.client.post("/api/requests", json={"id": "101"}, headers=SAME_ORIGIN)
+        self.assertEqual(first.status_code, 201)
+        second = await self.client.post("/api/requests", json={"id": "102"}, headers=SAME_ORIGIN)
+        self.assertEqual(second.status_code, 429)
+        self.assertIn("this hour's requests", (await second.get_json())["error"])
+
+    async def test_admin_can_let_guests_download_freeleech_books(self):
+        self.app.config["AUTH_GUEST_DOWNLOAD_POLICY"] = "freeleech"
+        self.remember(tid="101", free=1)
+        self.remember(tid="102", free=0)
+        me = (await (await self.client.get("/api/account/me")).get_json())["account"]
+        self.assertEqual(sorted(me["capabilities"]), ["browse", "download"])
+        async with self.app.app_context():
+            guest = core.guest_account()
+        self.assertTrue(app_module.viewer_can_download_directly(guest, "101"))
+        self.assertFalse(app_module.viewer_can_download_directly(guest, "102"))
+
+        ok = await self.client.post("/client/add", json={"id": "101", "use_personal_freeleech": True},
+                                    headers=SAME_ORIGIN)
+        self.assertEqual(ok.status_code, 200, await ok.get_data(as_text=True))
+        payload = self.add_mock.await_args.args[0]
+        self.assertEqual((payload["id"], payload["added_by"]), ("101", "guest"))
+        self.assertFalse(payload["use_personal_freeleech"])
+
+        refused = await self.client.post("/client/add", json={"id": "102"}, headers=SAME_ORIGIN)
+        self.assertEqual(refused.status_code, 403)
+        body = await refused.get_json()
+        self.assertFalse(body["can_request"])
+        self.assertIn("only download freeleech", body["message"])
+        self.assertEqual(self.add_mock.await_count, 1)
+        # Downloading doesn't let them request.
+        self.assertEqual((await self.client.post("/api/requests", json={"id": "102"}, headers=SAME_ORIGIN)).status_code, 403)
+
+    async def test_guests_never_spend_wedges(self):
+        self.app.config["AUTH_GUEST_DOWNLOAD_POLICY"] = "unrestricted"
+        self.remember(tid="102", free=0)
+        ok = await self.client.post("/client/add", json={"id": "102", "use_personal_freeleech": True},
+                                    headers=SAME_ORIGIN)
+        self.assertEqual(ok.status_code, 200)
+        self.assertFalse(self.add_mock.await_args.args[0]["use_personal_freeleech"])
+        self.assertFalse(self.add_mock.await_args.kwargs["allow_auto_personal_freeleech"])
+
+    async def test_guest_downloads_share_an_hourly_limit(self):
+        self.app.config.update(AUTH_GUEST_DOWNLOAD_POLICY="freeleech", AUTH_GUEST_DOWNLOADS_PER_HOUR=1)
+        self.remember(tid="101", free=1)
+        self.remember(tid="103", free=1)
+        self.assertEqual((await self.client.post("/client/add", json={"id": "101"}, headers=SAME_ORIGIN)).status_code, 200)
+        limited = await self.client.post("/client/add", json={"id": "103"}, headers=SAME_ORIGIN)
+        self.assertEqual(limited.status_code, 429)
+        self.assertIn("this hour's downloads", (await limited.get_json())["error"])
+        self.assertEqual(self.add_mock.await_count, 1)
+
+    async def test_settings_for_guest_requests_and_downloads(self):
+        client = await self.sign_in("admin")
+        for bad in ({"AUTH_GUEST_DOWNLOAD_POLICY": "approval"}, {"AUTH_GUEST_REQUESTS_PER_HOUR": 5000},
+                    {"AUTH_GUEST_DOWNLOADS_PER_HOUR": "lots"}):
+            with self.subTest(bad=bad):
+                response = await client.post("/api/auth/settings", json=bad, headers=SAME_ORIGIN)
+                self.assertEqual(response.status_code, 400)
+        saved = {}
+
+        async def save(changes):
+            saved.update(changes)
+            self.app.config.update(changes)
+
+        with patch.object(app_module.account_routes, "_save_settings", save):
+            ok = await client.post("/api/auth/settings", json={
+                "AUTH_GUEST_ALLOW_REQUESTS": True, "AUTH_GUEST_REQUESTS_PER_HOUR": "3",
+                "AUTH_GUEST_DOWNLOAD_POLICY": "freeleech", "AUTH_GUEST_DOWNLOADS_PER_HOUR": 0,
+            }, headers=SAME_ORIGIN)
+        self.assertEqual(ok.status_code, 200)
+        settings = (await ok.get_json())["settings"]
+        self.assertTrue(settings["AUTH_GUEST_ALLOW_REQUESTS"])
+        self.assertEqual(settings["AUTH_GUEST_REQUESTS_PER_HOUR"], 3)
+        self.assertEqual(settings["AUTH_GUEST_DOWNLOAD_POLICY"], "freeleech")
+        self.assertEqual(saved["AUTH_GUEST_DOWNLOADS_PER_HOUR"], 0)
 
     async def test_guests_cannot_link_sign_in_providers(self):
         self.app.config["AUTH_OAUTH_PROVIDERS"] = [{

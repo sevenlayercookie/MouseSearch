@@ -49,7 +49,7 @@ from watches import runner as watch_runner, store as watch_store
 from watches.routes import watches_bp
 from accounts import book_requests as account_requests, core as accounts, routes as account_routes, store as account_store
 from accounts import oauth as account_oauth, passkeys as account_passkeys
-from accounts.permissions import CAP_ADMIN, CAP_REQUEST, CAP_STATUS, POLICY_UNRESTRICTED, direct_download_decision, has_capability
+from accounts.permissions import CAP_ADMIN, CAP_DOWNLOAD, CAP_REQUEST, CAP_STATUS, POLICY_UNRESTRICTED, direct_download_decision, has_capability
 
 # --- SCHEDULER AND STATE SETUP ---
 app = Quart(__name__)
@@ -4579,6 +4579,8 @@ async def client_add_torrent():
     """
     incoming_data = await request.get_json(silent=True) or {}
     account = accounts.current_account()
+    if not (has_capability(account, CAP_DOWNLOAD) or has_capability(account, CAP_REQUEST)):
+        return jsonify({"error": "Sign in to MouseSearch to do that."}), 403
     if has_capability(account, CAP_ADMIN):
         payload, status_code = await add_torrent_to_client(incoming_data)
     else:
@@ -5225,7 +5227,14 @@ async def add_torrent_for_member(incoming: dict, account: dict) -> tuple[dict, i
     allowed, reason = direct_download_decision(account, is_free=torrent["is_free"])
     if not allowed:
         return request_required_response(account, reason, torrent["id"])
-    unrestricted = account.get("download_policy") == POLICY_UNRESTRICTED
+    guest = accounts.is_guest(account)
+    if guest:
+        wait = accounts.guest_download_limit.take(accounts.guest_limit("AUTH_GUEST_DOWNLOADS_PER_HOUR"))
+        if wait:
+            return {"error": f"Guests have used this hour's downloads. Try again in about {accounts.wait_text(wait)}, "
+                             "or sign in."}, 429
+    # Only accounts trusted with everything may spend personal freeleech wedges; never guests.
+    unrestricted = account.get("download_policy") == POLICY_UNRESTRICTED and not guest
     payload = await build_member_download_payload(
         incoming, torrent, allow_wedge=unrestricted, added_by=account["username"]
     )
@@ -6171,12 +6180,10 @@ async def mam_search():
     if accounts.is_guest(searcher_account):
         wait = accounts.guest_search_limit.take(accounts.guest_searches_per_hour())
         if wait:
-            minutes = max(1, round(wait / 60))
             return await render_template(
                 "partials/results.html",
                 error_message=(
-                    f"Guests have used this hour's searches. Try again in about {minutes} "
-                    f"minute{'s' if minutes != 1 else ''}, or sign in."
+                    f"Guests have used this hour's searches. Try again in about {accounts.wait_text(wait)}, or sign in."
                 ),
                 RESULTS_DISPLAY_FIELDS=display_pref("RESULTS_DISPLAY_FIELDS"),
             )

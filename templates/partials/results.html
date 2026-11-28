@@ -202,11 +202,12 @@
 
                 {# can_download is decided server-side from the account's download policy. #}
                 {% set member = CURRENT_ACCOUNT if (AUTH_ENABLED and CURRENT_ACCOUNT and not IS_ADMIN) else None %}
-                {% set browse_only = member and 'request' not in member.capabilities %}
-                {% set needs_request = member and not browse_only and not result.can_download %}
+                {% set can_request = member and 'request' in member.capabilities %}
+                {% set browse_only = member and not result.can_download and not can_request %}
+                {% set needs_request = member and not result.can_download and can_request %}
                 {% if browse_only and member.guest %}
                 <a class="btn btn-outline-primary btn-sm w-100 fw-semibold" href="{{ request.root_path }}/login"
-                    title="Guests can search and browse. Sign in to download or request books.">
+                    title="{{ 'Guests can only download freeleech books here. Sign in to get this one.' if 'download' in member.capabilities else 'Guests can search and browse. Sign in to download or request books.' }}">
                     <i class="bi bi-box-arrow-in-right me-1"></i> Sign in to get this
                 </a>
                 {% elif browse_only %}
@@ -233,7 +234,8 @@
                 </button>
                 {% endif %}
 
-                <div class="form-floating mt-1{% if browse_only %} d-none{% endif %}">
+                {# Guests' downloads go to the default category for the book's type. #}
+                <div class="form-floating mt-1{% if browse_only or (member and member.guest) %} d-none{% endif %}">
                     {% set category_ns = namespace(selected=default_client_category) %}
                     {% for rule in type_specific_torrent_categories if rule.default_main_cat == (result.main_cat | string) and rule.default_torrent_category %}
                     {% set category_ns.selected = rule.default_torrent_category %}

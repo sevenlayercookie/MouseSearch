@@ -32,6 +32,8 @@ from .permissions import (
     CAP_REQUEST,
     CAP_STATUS,
     POLICY_APPROVAL,
+    POLICY_FREELEECH,
+    POLICY_UNRESTRICTED,
     ROLE_ADMIN,
     ROLE_GUEST,
     ROLE_USER,
@@ -70,8 +72,16 @@ CONFIG_DEFAULTS: dict[str, Any] = {
     "AUTH_GUEST_SEARCHES_PER_HOUR": 30,
     # Whether guests see the torrent client's status and which books are already downloaded.
     "AUTH_GUEST_SHOW_STATUS": False,
+    # Whether guests may send book requests for an administrator to approve, and how many per hour.
+    "AUTH_GUEST_ALLOW_REQUESTS": False,
+    "AUTH_GUEST_REQUESTS_PER_HOUR": 10,
+    # Guest downloads: "" (none), "freeleech" (freeleech books only) or "unrestricted".
+    "AUTH_GUEST_DOWNLOAD_POLICY": "",
+    "AUTH_GUEST_DOWNLOADS_PER_HOUR": 5,
 }
-GUEST_SEARCH_LIMIT_MAX = 1000
+GUEST_LIMIT_MAX = 1000
+GUEST_LIMIT_KEYS = ("AUTH_GUEST_SEARCHES_PER_HOUR", "AUTH_GUEST_REQUESTS_PER_HOUR", "AUTH_GUEST_DOWNLOADS_PER_HOUR")
+GUEST_DOWNLOAD_POLICIES = ("", POLICY_FREELEECH, POLICY_UNRESTRICTED)
 
 # Endpoint -> capability. Anything missing here requires CAP_ADMIN.
 PUBLIC = "public"
@@ -126,8 +136,8 @@ ENDPOINT_CAPABILITIES: dict[str, str] = {
     "passkeys.register_verify": CAP_ACCOUNT,
     "passkeys.delete_passkey": CAP_ACCOUNT,
     "oauth.unlink": CAP_ACCOUNT,
-    # Downloads: the route applies the account's download policy itself.
-    "client_add_torrent": CAP_REQUEST,
+    # Downloads: the route checks for download or request, then applies the download policy.
+    "client_add_torrent": CAP_BROWSE,
     # Book requests: each route checks ownership / admin itself.
     "book_requests.list_requests": CAP_ACCOUNT,
     "book_requests.create_request": CAP_REQUEST,
@@ -157,12 +167,13 @@ def guest_account() -> dict[str, Any]:
         "username": "guest",
         "display_name": "Guest",
         "role": ROLE_GUEST,
-        "download_policy": "",
+        "download_policy": guest_download_policy(),
         "enabled": True,
         "has_password": False,
         "prefs": {},
         "guest": True,
         "guest_sees_status": guest_sees_status(),
+        "guest_can_request": guest_can_request(),
     }
 
 
@@ -261,12 +272,27 @@ def guest_sees_status() -> bool:
     return _bool(_config("AUTH_GUEST_SHOW_STATUS"))
 
 
-def guest_searches_per_hour() -> int:
+def guest_can_request() -> bool:
+    return _bool(_config("AUTH_GUEST_ALLOW_REQUESTS"))
+
+
+def guest_download_policy() -> str:
+    """What guests may download: "" (nothing), "freeleech" or "unrestricted"."""
+    value = str(_config("AUTH_GUEST_DOWNLOAD_POLICY") or "").strip().lower()
+    return value if value in GUEST_DOWNLOAD_POLICIES else ""
+
+
+def guest_limit(key: str) -> int:
+    """One of the per-hour guest limits (``GUEST_LIMIT_KEYS``); 0 means no limit."""
     try:
-        value = int(_config("AUTH_GUEST_SEARCHES_PER_HOUR"))
+        value = int(_config(key))
     except (TypeError, ValueError):
-        value = CONFIG_DEFAULTS["AUTH_GUEST_SEARCHES_PER_HOUR"]
-    return min(max(value, 0), GUEST_SEARCH_LIMIT_MAX)
+        value = CONFIG_DEFAULTS[key]
+    return min(max(value, 0), GUEST_LIMIT_MAX)
+
+
+def guest_searches_per_hour() -> int:
+    return guest_limit("AUTH_GUEST_SEARCHES_PER_HOUR")
 
 
 def is_signed_in(account: dict | None = None) -> bool:
@@ -502,39 +528,46 @@ def end_session() -> None:
     logout_user()
 
 
-class GuestSearchLimit:
-    """How many searches all guests together have run in the last hour.
+class GuestLimit:
+    """How many times all guests together did something (search, request, download) in the last hour.
 
-    Guests search MyAnonaMouse through the administrator's account, so the
-    limit is shared rather than per visitor: it bounds what strangers can do
-    with that account however many addresses they come from.
+    Guests act through the administrator's MyAnonaMouse account, so each limit
+    is shared rather than per visitor: it bounds what strangers can do with
+    that account however many addresses they come from.
     """
 
     window = 3600
 
     def __init__(self):
-        self._searches: deque = deque()
+        self._events: deque = deque()
 
     def _trim(self, now: float) -> None:
-        while self._searches and now - self._searches[0] > self.window:
-            self._searches.popleft()
+        while self._events and now - self._events[0] > self.window:
+            self._events.popleft()
 
     def take(self, limit: int) -> int:
-        """Count one search; returns 0 if allowed, else seconds until one is."""
+        """Count one use; returns 0 if allowed, else seconds until one is."""
         if limit <= 0:
             return 0
         now = time.monotonic()
         self._trim(now)
-        if len(self._searches) >= limit:
-            return max(1, int(self.window - (now - self._searches[0])))
-        self._searches.append(now)
+        if len(self._events) >= limit:
+            return max(1, int(self.window - (now - self._events[0])))
+        self._events.append(now)
         return 0
 
     def reset(self) -> None:
-        self._searches.clear()
+        self._events.clear()
 
 
-guest_search_limit = GuestSearchLimit()
+guest_search_limit = GuestLimit()
+guest_request_limit = GuestLimit()
+guest_download_limit = GuestLimit()
+
+
+def wait_text(seconds: int) -> str:
+    minutes = max(1, round(seconds / 60))
+    return "a minute" if minutes == 1 else f"{minutes} minutes"
 
 
 class LoginThrottle:

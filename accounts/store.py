@@ -849,7 +849,7 @@ def create_request(user: dict, torrent: dict, *, note: str = "", kind: str = "re
         raise AccountError("A request needs a MyAnonaMouse torrent id.")
     if kind not in REQUEST_KINDS:
         raise AccountError("Unknown kind of request.")
-    existing = find_open_request(user["id"], torrent_id, kind=kind)
+    existing = find_open_request(user["id"], torrent_id, kind=kind, username=user["username"])
     if existing:
         return existing
     now = utc_now_iso()
@@ -890,12 +890,21 @@ def get_request(request_id) -> dict | None:
     return _request_from_row(row)
 
 
-def find_open_request(user_id, torrent_id, *, kind: str = "request") -> dict | None:
+def find_open_request(user_id, torrent_id, *, kind: str = "request", username: str = "guest") -> dict | None:
+    """The pending request ``user_id`` made for this torrent.
+
+    ``user_id=None`` means guests (who share one name, ``username``), so a book
+    two guests asked for is one request.
+    """
+    if user_id is None:
+        who, args = "user_id IS NULL AND username = ?", [str(username)]
+    else:
+        who, args = "user_id = ?", [int(user_id)]
     with _lock:
         row = _get_conn().execute(
-            "SELECT * FROM book_requests WHERE user_id = ? AND torrent_id = ? AND kind = ? AND status = 'pending' "
+            f"SELECT * FROM book_requests WHERE {who} AND torrent_id = ? AND kind = ? AND status = 'pending' "
             "ORDER BY id DESC LIMIT 1",
-            (int(user_id), str(torrent_id), kind),
+            (*args, str(torrent_id), kind),
         ).fetchone()
     return _request_from_row(row)
 

@@ -55,7 +55,8 @@ def public_request(item: dict, *, for_admin: bool) -> dict:
             "updated_at", "kind",
         )
     }
-    payload["mine"] = item.get("user_id") == core.current_account().get("id")
+    account = core.current_account()
+    payload["mine"] = (core.is_guest(account) or item.get("user_id") is not None) and item.get("user_id") == account.get("id")
     if not for_admin:
         payload.pop("decided_by", None)
     return payload
@@ -98,26 +99,37 @@ async def create_request():
     torrent_id = str(data.get("id") or data.get("torrent_id") or "").strip()
     if not torrent_id.isdigit():
         return _error("Choose a torrent to request.")
+    guest = core.is_guest(account)
     if data.get("kind") == "problem":
+        if guest:
+            return _error("Sign in to report a problem with a book.", 403)
         return await _report_problem(account, torrent_id, str(data.get("note") or "").strip())
+
+    existing = store.find_open_request(account["id"], torrent_id, username=account["username"])
+    if existing:
+        # Guests share one name, so this may be another guest's request for the same book.
+        message = ("Someone already requested this; it's waiting for approval." if guest
+                   else "You already requested this; it's waiting for approval.")
+        return jsonify({"request": public_request(existing, for_admin=False), "message": message}), 200
+    if guest:
+        wait = core.guest_request_limit.take(core.guest_limit("AUTH_GUEST_REQUESTS_PER_HOUR"))
+        if wait:
+            return _error(f"Guests have sent this hour's requests. Try again in about {core.wait_text(wait)}, "
+                          "or sign in.", 429)
     lookup = _hooks.get("lookup")
     torrent = await lookup(torrent_id) if lookup else None
     if torrent is None:
         return _error("MouseSearch couldn't confirm that torrent with MyAnonaMouse. Search for it again and retry.", 502)
 
-    existing = store.find_open_request(account["id"], torrent_id)
     item = store.create_request(account, {**torrent, "payload": torrent}, note=str(data.get("note") or ""))
-    if existing:
-        return jsonify({"request": public_request(item, for_admin=False),
-                        "message": "You already requested this; it's waiting for approval."}), 200
-
     current_app.logger.info(f"[REQUESTS] {account['username']} requested torrent {torrent_id} ('{item['title']}')")
     await _notify({"event": "book-request", "action": "created", "request_id": item["id"]}, admins=True)
     await _notify({"event": "toast", "type": "info",
                    "message": f"{account['username']} requested '{item['title']}'."}, admins=True)
     announce("book_request", item)
-    return jsonify({"request": public_request(item, for_admin=False),
-                    "message": "Request sent. You'll be notified when it's handled."}), 201
+    message = ("Request sent. The administrator will review it." if guest
+               else "Request sent. You'll be notified when it's handled.")
+    return jsonify({"request": public_request(item, for_admin=False), "message": message}), 201
 
 
 async def _report_problem(account: dict, torrent_id: str, note: str):
@@ -160,7 +172,7 @@ async def cancel_request(request_id: int):
     item, error = _load_for_change(request_id)
     if error:
         return error
-    if item["user_id"] != account.get("id") and not has_capability(account, CAP_ADMIN):
+    if core.is_guest(account) or (item["user_id"] != account.get("id") and not has_capability(account, CAP_ADMIN)):
         return _error("Request not found.", 404)
     updated = store.update_request(request_id, expected_status="pending", status="cancelled",
                                    decided_by=account["username"], decided_at=store.utc_now_iso())

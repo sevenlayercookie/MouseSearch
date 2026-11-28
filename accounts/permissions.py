@@ -5,7 +5,8 @@ decides permissions; however someone signed in (password, proxy header) only
 identifies them.
 
 ``ROLE_GUEST`` is not an account role: it describes a visitor who is not signed
-in, when the administrator lets them browse (guest access, off by default).
+in, when the administrator lets them in (guest access, off by default). What
+guests may do beyond browsing is set by the administrator, one switch each.
 """
 from __future__ import annotations
 
@@ -49,12 +50,12 @@ def normalize_policy(value, default: str = POLICY_APPROVAL) -> str:
     return value if value in DOWNLOAD_POLICIES else default
 
 
-def capabilities_for(role: str, policy: str, *, guest_sees_status: bool = False) -> set[str]:
+def capabilities_for(role: str, policy: str) -> set[str]:
     role = str(role or "").strip().lower()
     if role == ROLE_ADMIN:
         return set(CAPABILITIES)
-    if role != ROLE_USER:  # a guest, or anything unrecognised
-        return {CAP_BROWSE, CAP_STATUS} if guest_sees_status else {CAP_BROWSE}
+    if role != ROLE_USER:  # anything unrecognised
+        return {CAP_BROWSE}
     caps = {CAP_BROWSE, CAP_STATUS, CAP_ACCOUNT, CAP_REQUEST}
     if normalize_policy(policy) in (POLICY_UNRESTRICTED, POLICY_FREELEECH):
         caps.add(CAP_DOWNLOAD)
@@ -64,9 +65,21 @@ def capabilities_for(role: str, policy: str, *, guest_sees_status: bool = False)
 def account_capabilities(user: dict | None) -> set[str]:
     if not user:
         return set()
-    return capabilities_for(
-        user.get("role"), user.get("download_policy"), guest_sees_status=bool(user.get("guest_sees_status"))
-    )
+    if user.get("guest"):
+        return guest_capabilities(user)
+    return capabilities_for(user.get("role"), user.get("download_policy"))
+
+
+def guest_capabilities(guest: dict) -> set[str]:
+    """What a visitor who isn't signed in may do: browse, plus whatever the administrator allows."""
+    caps = {CAP_BROWSE}
+    if guest.get("guest_sees_status"):
+        caps.add(CAP_STATUS)
+    if guest.get("guest_can_request"):
+        caps.add(CAP_REQUEST)
+    if normalize_policy(guest.get("download_policy"), "") in (POLICY_UNRESTRICTED, POLICY_FREELEECH):
+        caps.add(CAP_DOWNLOAD)
+    return caps
 
 
 def has_capability(user: dict | None, capability: str) -> bool:
@@ -81,6 +94,8 @@ def direct_download_decision(user: dict, *, is_free: bool) -> tuple[bool, str]:
     role = str(user.get("role") or "").strip().lower()
     if role == ROLE_ADMIN:
         return True, ""
+    if user.get("guest"):
+        return _guest_download_decision(user, is_free=is_free)
     if role != ROLE_USER:
         return False, "Sign in to download or request books."
     policy = normalize_policy(user.get("download_policy"))
@@ -91,3 +106,17 @@ def direct_download_decision(user: dict, *, is_free: bool) -> tuple[bool, str]:
             return True, ""
         return False, "This torrent is not freeleech, so it needs an administrator's approval."
     return False, "Downloads on your account need an administrator's approval."
+
+
+def _guest_download_decision(guest: dict, *, is_free: bool) -> tuple[bool, str]:
+    policy = normalize_policy(guest.get("download_policy"), "")
+    if policy == POLICY_UNRESTRICTED or (policy == POLICY_FREELEECH and is_free):
+        return True, ""
+    can_request = bool(guest.get("guest_can_request"))
+    if policy == POLICY_FREELEECH:
+        if can_request:
+            return False, "Guests can only download freeleech books. Request this one, or sign in."
+        return False, "Guests can only download freeleech books. Sign in to get this one."
+    if can_request:
+        return False, "Guests can request books; the administrator will review your request."
+    return False, "Sign in to download or request books."

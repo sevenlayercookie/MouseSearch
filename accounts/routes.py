@@ -421,7 +421,10 @@ def _settings_payload() -> dict:
     payload["AUTH_PASSKEYS_ENABLED"] = core._bool(payload["AUTH_PASSKEYS_ENABLED"], True)
     payload["AUTH_GUEST_ENABLED"] = core._bool(payload["AUTH_GUEST_ENABLED"])
     payload["AUTH_GUEST_SHOW_STATUS"] = core.guest_sees_status()
-    payload["AUTH_GUEST_SEARCHES_PER_HOUR"] = core.guest_searches_per_hour()
+    payload["AUTH_GUEST_ALLOW_REQUESTS"] = core.guest_can_request()
+    payload["AUTH_GUEST_DOWNLOAD_POLICY"] = core.guest_download_policy()
+    for key in core.GUEST_LIMIT_KEYS:
+        payload[key] = core.guest_limit(key)
     return {
         "detected_public_url": _detected_public_url(),
         "settings": payload,
@@ -487,17 +490,24 @@ def _validate_settings(data: dict) -> dict:
         changes["AUTH_TRUSTED_ORIGINS"] = ", ".join(core.split_list(data["AUTH_TRUSTED_ORIGINS"]))
     if "AUTH_DEFAULT_DOWNLOAD_POLICY" in data:
         changes["AUTH_DEFAULT_DOWNLOAD_POLICY"] = normalize_policy(data["AUTH_DEFAULT_DOWNLOAD_POLICY"])
-    for key in ("AUTH_GUEST_ENABLED", "AUTH_GUEST_SHOW_STATUS"):
+    for key in ("AUTH_GUEST_ENABLED", "AUTH_GUEST_SHOW_STATUS", "AUTH_GUEST_ALLOW_REQUESTS"):
         if key in data:
             changes[key] = bool(data[key])
-    if "AUTH_GUEST_SEARCHES_PER_HOUR" in data:
+    if "AUTH_GUEST_DOWNLOAD_POLICY" in data:
+        policy = str(data["AUTH_GUEST_DOWNLOAD_POLICY"] or "").strip().lower()
+        if policy not in core.GUEST_DOWNLOAD_POLICIES:
+            raise store.AccountError("Guest downloads must be off, freeleech only, or unrestricted.")
+        changes["AUTH_GUEST_DOWNLOAD_POLICY"] = policy
+    for key, what in zip(core.GUEST_LIMIT_KEYS, ("searches", "requests", "downloads")):
+        if key not in data:
+            continue
         try:
-            limit = int(data["AUTH_GUEST_SEARCHES_PER_HOUR"])
+            limit = int(data[key])
         except (TypeError, ValueError):
-            raise store.AccountError("Guest searches per hour must be a whole number (0 for no limit).")
-        if not 0 <= limit <= core.GUEST_SEARCH_LIMIT_MAX:
-            raise store.AccountError(f"Guest searches per hour must be between 0 and {core.GUEST_SEARCH_LIMIT_MAX}.")
-        changes["AUTH_GUEST_SEARCHES_PER_HOUR"] = limit
+            raise store.AccountError(f"Guest {what} per hour must be a whole number (0 for no limit).")
+        if not 0 <= limit <= core.GUEST_LIMIT_MAX:
+            raise store.AccountError(f"Guest {what} per hour must be between 0 and {core.GUEST_LIMIT_MAX}.")
+        changes[key] = limit
 
     proxy_on = changes.get("AUTH_PROXY_ENABLED", core._bool(current_app.config.get("AUTH_PROXY_ENABLED")))
     networks = changes.get("AUTH_PROXY_TRUSTED_NETWORKS", current_app.config.get("AUTH_PROXY_TRUSTED_NETWORKS"))
@@ -557,6 +567,14 @@ async def save_auth_settings():
         current_app.logger.warning(
             f"[AUTH] Guest access turned on by {core.current_account().get('username')}: "
             "anyone who can reach MouseSearch can now search MyAnonaMouse through this account."
+        )
+    actor = core.current_account().get("username")
+    if changes.get("AUTH_GUEST_ALLOW_REQUESTS") and not core.guest_can_request():
+        current_app.logger.warning(f"[AUTH] Guest requests turned on by {actor}.")
+    if changes.get("AUTH_GUEST_DOWNLOAD_POLICY") and changes["AUTH_GUEST_DOWNLOAD_POLICY"] != core.guest_download_policy():
+        current_app.logger.warning(
+            f"[AUTH] Guest downloads ({changes['AUTH_GUEST_DOWNLOAD_POLICY']}) turned on by {actor}: "
+            "anyone who can reach MouseSearch can now add torrents to the torrent client."
         )
 
     if data.get("regenerate_webhook_token"):
