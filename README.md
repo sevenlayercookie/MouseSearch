@@ -358,6 +358,7 @@ If `AUTO_TASK_WEBHOOK_URL` is set, MouseSearch sends webhook notifications for:
 * `auto_organize_on_download`
 * `auto_organize_on_schedule`
 * `watch_grabbed`
+* `book_request` (someone requested a book; includes `{title}`, `{author}`, `{requested_by}`, `{media_type}` and `{note}`)
 
 Set `AUTO_TASK_WEBHOOK_EVENTS` if you only want a subset of those events.
 
@@ -376,6 +377,22 @@ AUTO_TASK_WEBHOOK_EVENTS=["auto_buy_vip","auto_buy_upload_ratio","auto_buy_uploa
 AUTO_TASK_WEBHOOK_METHOD=POST
 AUTO_TASK_WEBHOOK_PARAMS={"source":"mousesearch","event":"{event}","status":"{status}"}
 AUTO_TASK_WEBHOOK_BODY={"status":"{status}","summary":"{summary}"}
+```
+
+Example: new book requests to [ntfy](https://ntfy.sh) (the message is the summary, e.g. `Task=Book request. Title=… Requested by=kid`):
+
+```env
+AUTO_TASK_WEBHOOK_URL=https://ntfy.sh/my-mousesearch-topic
+AUTO_TASK_WEBHOOK_EVENTS=book_request
+AUTO_TASK_WEBHOOK_BODY={requested_by} requested {title} by {author}
+```
+
+Example: [Gotify](https://gotify.net) (create an application in Gotify for its token):
+
+```env
+AUTO_TASK_WEBHOOK_URL=https://gotify.example.com/message
+AUTO_TASK_WEBHOOK_PARAMS=token=YOUR_APP_TOKEN
+AUTO_TASK_WEBHOOK_BODY={"title":"MouseSearch: {task}","message":"{summary}"}
 ```
 
 Example `GET` webhook:
@@ -613,7 +630,7 @@ Guests search MyAnonaMouse through your account, so only turn this on for a priv
 
 ### Book requests
 
-Users who can't download a torrent directly see **Request** instead of **Download**. Requests (with an optional note) appear under **Book requests** for administrators, with a badge for pending ones, and can be filtered by type (audiobooks, e-books, …). Click a request's title to open the book's details. Pick the torrent-client category to download it to (it starts at the default for that type of book), then **Approve** sends the torrent to the client through the normal download path, and **Approve with wedge** spends a freeleech wedge on it. Requesters are notified live when their request is approved or declined, and **My requests** shows the download's progress. Downloads record who requested and approved them in `database.json`.
+Users who can't download a torrent directly see **Request** instead of **Download**. Requests (with an optional note) appear under **Book requests** for administrators, with a badge for pending ones, and can be filtered by type (audiobooks, e-books, …). Click a request's title to open the book's details. Pick the torrent-client category to download it to (it starts at the default for that type of book), then **Approve** sends the torrent to the client through the normal download path, and **Approve with wedge** spends a freeleech wedge on it. To get new requests on your phone (ntfy, Gotify or any webhook), see [Auto-Task Webhook Templates](#auto-task-webhook-templates): requests send the `book_request` event. Requesters are notified live when their request is approved or declined, and **My requests** shows the download's progress. Downloads record who requested and approved them in `database.json`.
 
 ### Passkeys
 

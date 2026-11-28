@@ -427,6 +427,7 @@ class BookRequestTests(AppAuthTestCase):
             lookup_torrent=app_module.lookup_mam_torrent,
             download=app_module.download_requested_torrent,
             notify=self.notify,
+            announce=app_module.announce_book_request,
         )
         self.kid = self.add_user("kid")
         self.kid_client = await self.sign_in("kid", self.app.test_client())
@@ -437,6 +438,7 @@ class BookRequestTests(AppAuthTestCase):
             lookup_torrent=app_module.lookup_mam_torrent,
             download=app_module.download_requested_torrent,
             notify=app_module.broadcast_payload,
+            announce=app_module.announce_book_request,
         )
         await super().asyncTearDown()
 
@@ -471,6 +473,33 @@ class BookRequestTests(AppAuthTestCase):
         twice = await admin.post(f"/api/requests/{item['id']}/approve", json={}, headers=SAME_ORIGIN)
         self.assertEqual(twice.status_code, 409)
         self.assertEqual(self.add_mock.await_count, 1)
+
+    async def test_new_requests_go_to_the_webhook(self):
+        sent = []
+
+        class FakeClient:
+            def __init__(self, *args, **kwargs): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *exc): return False
+            async def request(self, method, url, **kwargs):
+                sent.append((method, url, kwargs))
+                return type("R", (), {"status_code": 200, "is_success": True, "text": "",
+                                      "raise_for_status": lambda self: None})()
+
+        env = {"AUTO_TASK_WEBHOOK_URL": "https://ntfy.example/books", "AUTO_TASK_WEBHOOK_BODY": "{summary}"}
+        with patch.dict("os.environ", env), patch.object(app_module.httpx, "AsyncClient", FakeClient):
+            await self.create()
+            for _ in range(20):
+                if sent:
+                    break
+                await asyncio.sleep(0.01)
+        self.assertEqual(len(sent), 1)
+        method, url, kwargs = sent[0]
+        self.assertEqual((method, url), ("POST", "https://ntfy.example/books"))
+        self.assertIn("Title=Wanted Book", kwargs["content"])
+        self.assertIn("Requested by=kid", kwargs["content"])
+        self.assertIn("Type=Audiobook", kwargs["content"])
+        self.assertIn("Note=please", kwargs["content"])
 
     async def test_approval_category_choice_or_type_default(self):
         self.app.config["TORRENT_CLIENT_CATEGORY"] = "books"

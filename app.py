@@ -2179,6 +2179,9 @@ def _build_auto_task_summary(context):
         "pending_count": "Pending",
         "organized_count": "Organized",
         "failed_count": "Failed",
+        "requested_by": "Requested by",
+        "media_type": "Type",
+        "note": "Note",
         "message": "Message",
         "error": "Error",
     }
@@ -2203,6 +2206,9 @@ def _build_auto_task_summary(context):
         "pending_count",
         "organized_count",
         "failed_count",
+        "requested_by",
+        "media_type",
+        "note",
         "message",
         "error",
     ]
@@ -5296,10 +5302,28 @@ async def broadcast_toast(message: str, category: str = "primary", *, admins: bo
 
 
 account_routes.configure(save_settings=save_account_settings)
+async def announce_book_request(event: str, item: dict) -> None:
+    """New book requests go to the automatic-task webhook too: ntfy, Gotify, …"""
+    await send_auto_task_webhook_notification(
+        event,
+        True,
+        task="Book request",
+        title=item.get("title") or None,
+        author=item.get("author") or None,
+        mid=item.get("torrent_id") or None,
+        media_type=MAM_MEDIA_TYPE_LABELS.get(str(item.get("main_cat") or "")),
+        note=item.get("note") or None,
+        requested_by=item.get("username") or None,
+    )
+
+
+MAM_MEDIA_TYPE_LABELS = {"13": "Audiobook", "14": "E-book", "15": "Musicology", "16": "Radio"}
+
 account_requests.configure(
     lookup_torrent=lookup_mam_torrent,
     download=download_requested_torrent,
     notify=broadcast_payload,
+    announce=announce_book_request,
 )
     
 @app.route('/calculate_hash', methods=['POST'])

@@ -21,12 +21,20 @@ LookupFn = Callable[[str], Awaitable[dict | None]]
 DownloadFn = Callable[..., Awaitable[tuple[dict, int]]]
 NotifyFn = Callable[..., Awaitable[None]]
 
-_hooks: dict[str, Any] = {"lookup": None, "download": None, "notify": None}
+_hooks: dict[str, Any] = {"lookup": None, "download": None, "notify": None, "announce": None}
 _approval_locks: dict[int, asyncio.Lock] = {}
 
 
-def configure(*, lookup_torrent: LookupFn, download: DownloadFn, notify: NotifyFn) -> None:
-    _hooks.update(lookup=lookup_torrent, download=download, notify=notify)
+def configure(*, lookup_torrent: LookupFn, download: DownloadFn, notify: NotifyFn, announce: NotifyFn | None = None) -> None:
+    """``announce(event, item)`` tells the outside world (e.g. a webhook) about new requests."""
+    _hooks.update(lookup=lookup_torrent, download=download, notify=notify, announce=announce)
+
+
+def announce(event: str, item: dict) -> None:
+    """Send ``event`` about ``item`` to the announce hook after the response."""
+    hook = _hooks.get("announce")
+    if hook is not None:
+        current_app.add_background_task(hook, event, dict(item))
 
 
 async def _json_body() -> dict:
@@ -105,6 +113,7 @@ async def create_request():
     await _notify({"event": "book-request", "action": "created", "request_id": item["id"]}, admins=True)
     await _notify({"event": "toast", "type": "info",
                    "message": f"{account['username']} requested '{item['title']}'."}, admins=True)
+    announce("book_request", item)
     return jsonify({"request": public_request(item, for_admin=False),
                     "message": "Request sent. You'll be notified when it's handled."}), 201
 
