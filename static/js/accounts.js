@@ -1643,6 +1643,35 @@
             }
         });
 
+        $('profile-kindle-form')?.addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const submit = event.currentTarget.querySelector('button[type="submit"]');
+            setBusy(submit, true);
+            showError(errorEl, '');
+            try {
+                await profileApi('PATCH', { kindle_email: $('profile-kindle-email').value });
+                $('profile-kindle-email').value = profile.kindle_email || '';
+                window.KINDLE_AVAILABLE = !!profile.kindle_email || isAdmin;
+                toast(profile.kindle_email ? 'Kindle address saved.' : 'Kindle address removed.', 'success');
+            } catch (error) {
+                showError(errorEl, error.message);
+            } finally {
+                setBusy(submit, false);
+            }
+        });
+        $('profile-kindle-auto')?.addEventListener('change', async (event) => {
+            const box = event.currentTarget;
+            try {
+                await profileApi('PATCH', { kindle_auto_send: box.checked });
+                if (box.checked && !profile.kindle_email) {
+                    showError(errorEl, 'Add your Kindle address too, or nothing will be sent.');
+                }
+            } catch (error) {
+                box.checked = !box.checked;
+                showError(errorEl, error.message);
+            }
+        });
+
         $('profile-make-default')?.addEventListener('click', async (event) => {
             const button = event.currentTarget;
             if (!window.confirm('Make your sort order, result card details, default search filters and haptics setting '

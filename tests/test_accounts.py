@@ -290,7 +290,7 @@ class AuthorizationTests(AppAuthTestCase):
             ("GET", "/api/users"), ("GET", "/api/auth/settings"), ("POST", "/update_settings"),
             ("GET", "/api/settings"), ("GET", "/mam/user_data"), ("POST", "/mam/buy_vip"),
             ("POST", "/mam/buy_wedge"), ("POST", "/mam/buy_upload"), ("GET", "/api/watches"),
-            ("POST", "/kindle/send"), ("POST", "/organize"), ("POST", "/calculate_hash"),
+            ("POST", "/organize"), ("POST", "/calculate_hash"),
             ("GET", "/system/public_ip"), ("POST", "/api/requests/1/approve"),
             ("POST", "/hardcover/user-book/status"),
         ]:
@@ -460,6 +460,55 @@ class ProfileTests(AppAuthTestCase):
         store.set_avatar(kid["id"], PNG_BYTES)
         store.delete_user(kid["id"])
         self.assertIsNone(store.get_avatar(kid["id"]))
+
+
+class PersonalKindleTests(AppAuthTestCase):
+    async def test_kindle_address_must_be_a_kindle_address(self):
+        self.add_user("kid")
+        client = await self.sign_in("kid")
+        bad = await client.patch("/api/account/profile", json={"kindle_email": "someone@gmail.com"}, headers=SAME_ORIGIN)
+        self.assertEqual(bad.status_code, 400)
+        ok = await client.patch("/api/account/profile", headers=SAME_ORIGIN,
+                                json={"kindle_email": " Kid_123@Kindle.com ", "kindle_auto_send": True})
+        account = (await ok.get_json())["account"]
+        self.assertEqual((account["kindle_email"], account["kindle_auto_send"]), ("kid_123@kindle.com", True))
+
+    async def test_users_send_to_their_own_kindle(self):
+        self.app.config.update(KINDLE_ENABLED=True, KINDLE_EMAIL="shared@kindle.com")
+        kid = self.add_user("kid")
+        client = await self.sign_in("kid")
+        send = AsyncMock(return_value=(True, "sent"))
+        with patch.object(app_module, "send_torrent_to_kindle", send):
+            missing = await client.post("/kindle/send", json={"hash": "ab" * 20}, headers=SAME_ORIGIN)
+            self.assertEqual(missing.status_code, 400)
+            self.assertIn("Kindle address", (await missing.get_json())["message"])
+            send.assert_not_awaited()
+            store.set_kindle_email(kid["id"], "kid@kindle.com")
+            ok = await client.post("/kindle/send", json={"hash": "ab" * 20}, headers=SAME_ORIGIN)
+        self.assertEqual(ok.status_code, 200)
+        self.assertEqual(send.await_args.kwargs["recipient"], "kid@kindle.com")
+
+        admin = await self.sign_in("admin", self.app.test_client())
+        with patch.object(app_module, "send_torrent_to_kindle", send):
+            await admin.post("/kindle/send", json={"hash": "ab" * 20}, headers=SAME_ORIGIN)
+        self.assertEqual(send.await_args.kwargs["recipient"], "shared@kindle.com")
+
+    async def test_auto_send_goes_to_whoever_the_book_is_for(self):
+        self.app.config.update(KINDLE_ENABLED=True, KINDLE_AUTO_SEND=True, KINDLE_EMAIL="shared@kindle.com")
+        kid = self.add_user("kid")
+        self.add_user("sibling")
+        async with self.app.app_context():
+            # Administrators' downloads: the shared setting and address.
+            self.assertEqual(app_module.kindle_auto_send_target({"added_by": ""})[:2], (True, ""))
+            # A user who hasn't turned it on: never the shared Kindle.
+            self.assertFalse(app_module.kindle_auto_send_target({"added_by": "sibling"})[0])
+            store.set_kindle_email(kid["id"], "kid@kindle.com")
+            store.update_prefs(kid["id"], {"KINDLE_AUTO_SEND": True})
+            self.assertEqual(app_module.kindle_auto_send_target({"added_by": "kid"})[:2], (True, "kid@kindle.com"))
+            self.app.config["KINDLE_AUTO_SEND"] = False  # the shared switch is only for the shared Kindle
+            self.assertTrue(app_module.kindle_auto_send_target({"added_by": "kid"})[0])
+            self.app.config["KINDLE_ENABLED"] = False
+            self.assertFalse(app_module.kindle_auto_send_target({"added_by": "kid"})[0])
 
 
 class DownloadPolicyTests(AppAuthTestCase):

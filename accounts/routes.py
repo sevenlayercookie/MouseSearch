@@ -210,6 +210,10 @@ async def update_profile():
             prefs["THEME"] = theme or None
         if "haptics" in data:
             prefs["HAPTICS_ENABLED"] = None if data["haptics"] is None else bool(data["haptics"])
+        if "kindle_email" in data:
+            store.set_kindle_email(account["id"], data["kindle_email"])
+        if "kindle_auto_send" in data:
+            prefs["KINDLE_AUTO_SEND"] = bool(data["kindle_auto_send"]) or None
         if prefs:
             store.update_prefs(account["id"], prefs)
     except store.AccountError as exc:

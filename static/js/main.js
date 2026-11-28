@@ -8773,7 +8773,9 @@ document.addEventListener("DOMContentLoaded", async function () {
 
         const kindleBtn = document.getElementById('detail-kindle-btn');
         if (kindleBtn) {
-            const kindleEnabled = document.getElementById('KINDLE_ENABLED')?.checked;
+            // The settings switch (sign-in off / administrators), else whether this person has a Kindle address.
+            const kindleSwitch = document.getElementById('KINDLE_ENABLED');
+            const kindleEnabled = kindleSwitch ? kindleSwitch.checked && window.KINDLE_AVAILABLE !== false : !!window.KINDLE_AVAILABLE;
             const isEbook = String(data.main_cat || '') === '14';
             kindleBtn.classList.toggle('d-none', !(kindleEnabled && isEbook));
             kindleBtn.disabled = false;

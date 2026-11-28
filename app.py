@@ -2613,8 +2613,7 @@ async def monitor_downloads_loop():
                             error=str(e),
                             **_get_torrent_metadata_summary(h),
                         )
-                if kindle_auto_send_enabled():
-                    schedule_kindle_auto_send(h, monitoring_state.get(h, {}).get("book"))
+                schedule_kindle_auto_send(h, monitoring_state.get(h, {}).get("book"))
                 if h in monitoring_state:
                     del monitoring_state[h]
                 
@@ -4550,7 +4549,8 @@ async def add_torrent_to_client(
         if resolved_hash:
             monitoring_state[normalize_info_hash(resolved_hash)] = {
                 "added_at": time.time(),
-                "book": kindle_book_info({"author": author, "title": title, "main_cat": incoming_data.get('main_cat', '')}),
+                "book": kindle_book_info({"author": author, "title": title, "main_cat": incoming_data.get('main_cat', ''),
+                                          "added_by": incoming_data.get("added_by", "")}),
             }
             start_monitoring_loop()
             app.logger.info(f"Registered {resolved_hash} for active monitoring.")
@@ -5061,6 +5061,11 @@ def template_config() -> dict:
             config[key] = ""
     for key in USER_PREF_KEYS:
         config[key] = display_pref(key)
+    # People add this sender to their Amazon approved list to use their own Kindle.
+    config["KINDLE_SENDER"] = (
+        str(app.config.get("KINDLE_FROM_EMAIL") or app.config.get("KINDLE_SMTP_USERNAME") or "").strip()
+        if app.config.get("KINDLE_ENABLED") and accounts.is_signed_in() else ""
+    )
     return config
 
 
@@ -5314,9 +5319,9 @@ async def broadcast_payload(payload: dict, *, user_ids=None, admins: bool = Fals
             connected_websockets.discard(queue)
             sse_viewers.pop(queue, None)
 
-async def broadcast_toast(message: str, category: str = "primary", *, admins: bool = False):
-    """Broadcast a toast notification to connected SSE clients."""
-    await broadcast_payload({"event": "toast", "message": message, "type": category}, admins=admins)
+async def broadcast_toast(message: str, category: str = "primary", *, admins: bool = False, user_ids=None):
+    """Broadcast a toast notification to connected SSE clients (``user_ids``: only those accounts, plus admins if set)."""
+    await broadcast_payload({"event": "toast", "message": message, "type": category}, admins=admins, user_ids=user_ids)
 
 
 account_routes.configure(save_settings=save_account_settings)
@@ -7362,7 +7367,21 @@ def kindle_book_info(torrent_meta: dict | None) -> dict:
         "author": torrent_meta.get("author", ""),
         "title": torrent_meta.get("title", ""),
         "main_cat": str(torrent_meta.get("main_cat", "") or ""),
+        # Who downloaded or requested it: their own Kindle and notifications use this.
+        "added_by": str(torrent_meta.get("added_by") or ""),
     }
+
+
+def kindle_recipient_for(account: dict | None) -> str:
+    """Where Send to Kindle emails for this person: their own address, else (administrators) the shared one."""
+    if not account:
+        return ""
+    personal = str(account.get("kindle_email") or "").strip()
+    if personal:
+        return personal
+    if has_capability(account, CAP_ADMIN):
+        return str(app.config.get("KINDLE_EMAIL") or "").strip()
+    return ""
 
 
 async def send_torrent_to_kindle(
@@ -7370,16 +7389,21 @@ async def send_torrent_to_kindle(
     *,
     book_info: dict | None = None,
     wait_for_stable_source: bool = False,
+    recipient: str = "",
 ) -> tuple[bool, str]:
     """
-    Email the best Kindle-compatible file from a finished torrent to the configured Kindle address.
+    Email the best Kindle-compatible file from a finished torrent to a Kindle address:
+    ``recipient`` (someone's own), else the configured shared address.
 
     The caller reports SMTP acceptance; Kindle delivery is not confirmed here.
     """
     hash_val = normalize_info_hash(hash_val)
     if not app.config.get("KINDLE_ENABLED"):
         return False, "Send to Kindle is disabled."
-    problem = kindle.kindle_config_problem(app.config)
+    send_config = dict(app.config)
+    if recipient:
+        send_config["KINDLE_EMAIL"] = recipient
+    problem = kindle.kindle_config_problem(send_config)
     if problem:
         return False, f"Send to Kindle is not configured: {problem}"
     if not torrent_client:
@@ -7419,7 +7443,7 @@ async def send_torrent_to_kindle(
 
     subject = f"{title} - {author}" if title and author else (title or book_file.stem)
     try:
-        message = await asyncio.to_thread(kindle.send_file_to_kindle, app.config, book_file, title=subject)
+        message = await asyncio.to_thread(kindle.send_file_to_kindle, send_config, book_file, title=subject)
     except kindle.KindleSendError as e:
         app.logger.warning(f"[KINDLE] Send failed for {hash_val}: {e}")
         return False, str(e)
@@ -7436,14 +7460,45 @@ def kindle_auto_send_enabled() -> bool:
     return bool(app.config.get("KINDLE_ENABLED") and app.config.get("KINDLE_AUTO_SEND"))
 
 
+def download_owner(book_info: dict | None) -> dict | None:
+    """The account a download was made for (downloaded or requested by), if it still exists."""
+    username = str((book_info or {}).get("added_by") or "").strip()
+    if not username or username == "guest":
+        return None
+    try:
+        return account_store.get_user_by_username(username)
+    except Exception:
+        return None
+
+
+def kindle_auto_send_target(book_info: dict | None) -> tuple[bool, str, dict | None]:
+    """Whether a finished download goes to a Kindle, and where: ``(send, recipient, owner)``.
+
+    A user's own downloads and requests go to their own Kindle when they turned
+    that on. The shared auto-send setting covers the administrators' downloads.
+    """
+    if not app.config.get("KINDLE_ENABLED"):
+        return False, "", None
+    owner = download_owner(book_info)
+    if owner and owner.get("kindle_email") and (owner.get("prefs") or {}).get("KINDLE_AUTO_SEND"):
+        return True, owner["kindle_email"], owner
+    if owner and not has_capability(owner, CAP_ADMIN):
+        return False, "", owner  # someone else's book: never to the shared Kindle
+    return kindle_auto_send_enabled(), "", owner
+
+
 def schedule_kindle_auto_send(hash_val: str, book_info: dict | None) -> None:
     """Send in the background so SMTP never holds up the download monitor."""
-    task = asyncio.create_task(auto_send_to_kindle(hash_val, book_info))
+    send, recipient, owner = kindle_auto_send_target(book_info)
+    if not send:
+        return
+    task = asyncio.create_task(auto_send_to_kindle(hash_val, book_info, recipient=recipient, owner=owner))
     _kindle_auto_send_tasks.add(task)
     task.add_done_callback(_kindle_auto_send_tasks.discard)
 
 
-async def auto_send_to_kindle(hash_val: str, book_info: dict | None = None) -> bool:
+async def auto_send_to_kindle(hash_val: str, book_info: dict | None = None, *, recipient: str = "",
+                              owner: dict | None = None) -> bool:
     """Email a finished e-book download to Kindle once. Audiobooks and other media are skipped."""
     hash_val = normalize_info_hash(hash_val)
     torrent_meta = load_database().get(hash_val) or {}
@@ -7456,7 +7511,8 @@ async def auto_send_to_kindle(hash_val: str, book_info: dict | None = None) -> b
 
     label = book_info.get("title") or hash_val
     try:
-        success, message = await send_torrent_to_kindle(hash_val, book_info=book_info, wait_for_stable_source=True)
+        success, message = await send_torrent_to_kindle(hash_val, book_info=book_info, wait_for_stable_source=True,
+                                                        recipient=recipient)
     except Exception as e:
         app.logger.error(f"[KINDLE] Exception during auto-send for {hash_val}: {e}", exc_info=True)
         success, message = False, str(e)
@@ -7467,9 +7523,12 @@ async def auto_send_to_kindle(hash_val: str, book_info: dict | None = None) -> b
         if hash_val in metadata:
             metadata[hash_val]["kindle_sent_at"] = datetime.now().isoformat()
             save_database(metadata)
-        await broadcast_toast(f"Sent '{label}' to Kindle.", "success", admins=True)
+    # Tell whoever it was sent for (and administrators).
+    audience = {"user_ids": {owner["id"]}, "admins": True} if recipient and owner else {"admins": True}
+    if success:
+        await broadcast_toast(f"Sent '{label}' to Kindle.", "success", **audience)
     else:
-        await broadcast_toast(f"Auto Send to Kindle failed for '{label}': {message}", "warning", admins=True)
+        await broadcast_toast(f"Auto Send to Kindle failed for '{label}': {message}", "warning", **audience)
     return success
 
 
@@ -7498,11 +7557,15 @@ async def kindle_send():
     if not hash_val:
         return jsonify({"status": "error", "message": "This book was not found in your torrent client."}), 404
 
+    recipient = kindle_recipient_for(accounts.current_account())
+    if not recipient:
+        return jsonify({"status": "error",
+                        "message": "Add your Kindle address in Profile & preferences first."}), 400
     book_info = None
     if payload.get("title"):
-        book_info = kindle_book_info(payload)
+        book_info = kindle_book_info({k: payload.get(k) for k in ("author", "title", "main_cat")})
     try:
-        success, message = await send_torrent_to_kindle(hash_val, book_info=book_info)
+        success, message = await send_torrent_to_kindle(hash_val, book_info=book_info, recipient=recipient)
     except Exception as e:
         app.logger.error(f"[KINDLE] Exception sending {hash_val}: {e}", exc_info=True)
         return jsonify({"status": "error", "message": f"Internal error: {e}"}), 500

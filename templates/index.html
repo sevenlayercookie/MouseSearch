@@ -13,6 +13,8 @@
     window.DEFAULT_LANGUAGE_ID = {{ DEFAULT_LANGUAGE_ID | tojson }};
     window.DEFAULT_SEARCH_FILTERS = {{ SEARCH_FILTER_DEFAULTS | tojson }};
     window.HAPTICS_ENABLED = {{ (HAPTICS_ENABLED is not false) | tojson }};
+    {# Send to Kindle: administrators use the shared address unless they set their own. #}
+    window.KINDLE_AVAILABLE = {{ (KINDLE_ENABLED and (IS_ADMIN or (CURRENT_ACCOUNT and CURRENT_ACCOUNT.kindle_email))) | tojson }};
     window.LEGACY_CATEGORY_URL = "{{ url_for('static', filename='categoryDefinitionsLegacy.json') }}";
     window.AUTO_ORGANIZE_MEDIA_TYPES = {{ AUTO_ORGANIZE_MEDIA_TYPES | tojson }};
     window.DESTINATION_PATHS = {{ DESTINATION_PATHS | tojson }};

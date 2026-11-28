@@ -129,6 +129,8 @@ ENDPOINT_CAPABILITIES: dict[str, str] = {
     "update_default_search_filters": CAP_BROWSE,
     # The account's own profile.
     "accounts.change_password": CAP_ACCOUNT,
+    # Send to Kindle: the route sends to the person's own address (administrators: the shared one too).
+    "kindle_send": CAP_STATUS,
     "accounts.update_profile": CAP_ACCOUNT,
     "accounts.upload_avatar": CAP_ACCOUNT,
     "accounts.delete_avatar": CAP_ACCOUNT,
@@ -512,6 +514,8 @@ def client_account_payload(account: dict | None) -> dict | None:
         "hardcover_username": account.get("hardcover_username") or "",
         "avatar_url": avatar_url(account),
         "theme": str((account.get("prefs") or {}).get("THEME") or ""),
+        "kindle_email": account.get("kindle_email") or "",
+        "kindle_auto_send": bool((account.get("prefs") or {}).get("KINDLE_AUTO_SEND")),
     }
 
 

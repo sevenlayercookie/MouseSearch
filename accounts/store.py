@@ -182,6 +182,8 @@ ADDED_COLUMNS = {
         "webauthn_handle": "TEXT",
         # Profile picture version (a hash of the image, for cache-busting URLs); NULL = none.
         "avatar_version": "TEXT",
+        # Personal Send to Kindle address (name@kindle.com); "" = none.
+        "kindle_email": "TEXT NOT NULL DEFAULT ''",
     },
     "user_identities": {
         # What to show for a linked sign-in, e.g. the provider's email address.
@@ -509,6 +511,34 @@ def update_prefs(user_id, changes: dict) -> dict:
         conn.execute("UPDATE users SET prefs = ? WHERE id = ?", (json.dumps(prefs), user["id"]))
         conn.commit()
         return prefs
+
+
+# --------------------------------------------------------------------------- Send to Kindle
+KINDLE_DOMAINS = ("kindle.com", "free.kindle.com", "kindle.cn")
+
+
+def normalize_kindle_email(value) -> str:
+    """A personal Send to Kindle address, or "" to clear it.
+
+    Only Amazon's Kindle domains: MouseSearch emails these with the
+    administrator's mail server, so it must not become a way to email anyone.
+    """
+    address = str(value or "").strip().lower()
+    if not address:
+        return ""
+    local, _, domain = address.rpartition("@")
+    if not local or domain not in KINDLE_DOMAINS or not re.fullmatch(r"[a-z0-9._+-]+", local):
+        raise AccountError("Use your Send to Kindle address, ending in @kindle.com (find it in your Amazon account).")
+    return address
+
+
+def set_kindle_email(user_id, value) -> str:
+    address = normalize_kindle_email(value)
+    with _lock:
+        conn = _get_conn()
+        conn.execute("UPDATE users SET kindle_email = ? WHERE id = ?", (address, int(user_id)))
+        conn.commit()
+    return address
 
 
 # --------------------------------------------------------------------------- profile pictures

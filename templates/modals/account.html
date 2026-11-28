@@ -84,6 +84,29 @@
           <label class="form-check-label" for="profile-haptics">Haptics (vibrate on taps, on phones that support it)</label>
         </div>
 
+        {% if KINDLE_ENABLED %}
+        <h6 class="text-uppercase section-title mb-2">Send to Kindle</h6>
+        <form id="profile-kindle-form" class="mb-4" novalidate>
+          <div class="input-group">
+            <input type="email" class="form-control" id="profile-kindle-email" placeholder="yourname@kindle.com"
+              value="{{ CURRENT_ACCOUNT.kindle_email }}" autocomplete="off" spellcheck="false">
+            <button type="submit" class="btn btn-outline-primary">Save</button>
+          </div>
+          <div class="form-text">
+            Your Send to Kindle address, from Amazon's <em>Manage Your Content and Devices → Preferences → Personal
+            Document Settings</em>.{% if KINDLE_SENDER %} Add <strong>{{ KINDLE_SENDER }}</strong> to the approved sender
+            list there.{% endif %}{% if IS_ADMIN %} Leave blank to use the address in Settings.{% endif %}
+          </div>
+          <div class="form-check form-switch mt-2">
+            <input class="form-check-input" type="checkbox" role="switch" id="profile-kindle-auto"
+              {% if CURRENT_ACCOUNT.kindle_auto_send %}checked{% endif %}>
+            <label class="form-check-label" for="profile-kindle-auto">
+              Send e-books I download or request to my Kindle when they finish
+            </label>
+          </div>
+        </form>
+        {% endif %}
+
         <h6 class="text-uppercase section-title mb-2">Search &amp; results</h6>
         <p class="small text-body-secondary mb-2">
           Your sort order, the details shown on result cards and your default search filters are saved to your
