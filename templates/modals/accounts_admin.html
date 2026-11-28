@@ -48,6 +48,23 @@
         </div>
         <div id="user-edit-identities" class="small mb-2"></div>
 
+        {% if HARDCOVER_ENRICHMENT_ENABLED %}
+        <div class="border rounded p-2 mb-3" id="user-edit-hardcover-section">
+          <div class="small mb-2 d-flex align-items-center">
+            <img src="{{ url_for('static', filename='icons/hardcover.png') }}" alt="" class="settings-menu-icon me-2">
+            <span id="user-edit-hardcover-status">Not linked to Hardcover.</span>
+          </div>
+          <div class="input-group input-group-sm">
+            <input type="password" class="form-control font-monospace" id="user-edit-hardcover-token"
+              placeholder="Hardcover API token" autocomplete="off" spellcheck="false">
+            <button type="button" class="btn btn-outline-danger d-none" id="user-edit-hardcover-unlink">Unlink</button>
+          </div>
+          <div class="form-text" id="user-edit-hardcover-help">
+            Paste a token to link (or replace) this user's Hardcover account; it's checked with Hardcover when you save.
+          </div>
+        </div>
+        {% endif %}
+
         <div class="form-check form-switch" id="user-edit-enabled-row">
           <input class="form-check-input" type="checkbox" role="switch" id="user-edit-enabled" checked>
           <label class="form-check-label" for="user-edit-enabled">Account enabled</label>

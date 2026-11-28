@@ -611,6 +611,8 @@ Users who can't download a torrent directly see **Request** instead of **Downloa
 
 Everyone can link their own Hardcover account from the account menu (**Hardcover account**) with their API token from [hardcover.app/account/api](https://hardcover.app/account/api). Their reading statuses then show on search results, and status changes go to their own library.
 
+Administrators can also link, replace or unlink anyone's Hardcover token from the user editor in **Settings → Users**; tokens are checked with Hardcover before they're saved and are never shown again.
+
 Without a link, administrators keep using the token from **Settings → Hardcover**, as before. Other accounts still get book information from that token, but its owner's reading statuses are hidden from them. Enrichment results for a search only go to the person who searched.
 
 ### Reverse proxy sign-in (Authelia, Authentik, oauth2-proxy, …)

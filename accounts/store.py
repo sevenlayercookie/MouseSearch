@@ -230,6 +230,8 @@ def public_user(user: dict | None) -> dict | None:
         "has_password": bool(user.get("has_password")),
         "created_at": user.get("created_at"),
         "last_login_at": user.get("last_login_at"),
+        "hardcover_linked": bool(user.get("hardcover_token")),
+        "hardcover_username": user.get("hardcover_username") or "",
     }
 
 

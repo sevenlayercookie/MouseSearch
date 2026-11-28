@@ -6022,26 +6022,47 @@ async def account_hardcover_status():
     return jsonify(account_hardcover_payload(accounts.current_account()))
 
 
+def normalize_hardcover_token(value) -> str:
+    token = str(value or "").strip()
+    if token.lower().startswith("bearer "):
+        token = token[7:].strip()
+    return token
+
+
+async def link_hardcover_account(user: dict, raw_token, *, by: str) -> tuple[str | None, str]:
+    """Verify ``raw_token`` and link it to ``user``; ``(username, "")`` or ``(None, error)``."""
+    token = normalize_hardcover_token(raw_token)
+    if not token:
+        return None, "Paste a Hardcover API token."
+    username, reason = await verify_personal_hardcover_token(token)
+    if username is None:
+        return None, f"Hardcover didn't accept that token: {reason}"
+    previous = str(user.get("hardcover_token") or "").strip()
+    account_store.set_hardcover_link(user["id"], token, username)
+    if previous and previous != token:
+        await close_personal_hardcover_clients(previous)
+    user.update(hardcover_token=token, hardcover_username=username)
+    app.logger.info(f"[HARDCOVER] {by} linked '{user['username']}' to Hardcover account '{username}'")
+    return username, ""
+
+
+async def unlink_hardcover_account(user: dict) -> None:
+    previous = str(user.get("hardcover_token") or "").strip()
+    account_store.set_hardcover_link(user["id"], None)
+    if previous:
+        await close_personal_hardcover_clients(previous)
+    user.update(hardcover_token=None, hardcover_username="")
+
+
 @app.route('/api/account/hardcover', methods=['POST'])
 async def account_hardcover_link():
     account = accounts.current_account()
     if account.get("implicit"):
         return jsonify({"status": "error", "message": "Sign-in is off; set the Hardcover token under Settings → Hardcover."}), 400
     data = await request.get_json(silent=True) or {}
-    token = str(data.get("token") or "").strip()
-    if token.lower().startswith("bearer "):
-        token = token[7:].strip()
-    if not token:
-        return jsonify({"status": "error", "message": "Paste your Hardcover API token."}), 400
-    username, reason = await verify_personal_hardcover_token(token)
+    username, error = await link_hardcover_account(account, data.get("token"), by=account["username"])
     if username is None:
-        return jsonify({"status": "error", "message": f"Hardcover didn't accept that token: {reason}"}), 400
-    previous = str(account.get("hardcover_token") or "").strip()
-    account_store.set_hardcover_link(account["id"], token, username)
-    if previous and previous != token:
-        await close_personal_hardcover_clients(previous)
-    account.update(hardcover_token=token, hardcover_username=username)
-    app.logger.info(f"[HARDCOVER] {account['username']} linked Hardcover account '{username}'")
+        return jsonify({"status": "error", "message": error}), 400
     return jsonify({"status": "success", "message": f"Linked Hardcover account {username}.",
                     **account_hardcover_payload(account)})
 
@@ -6051,13 +6072,32 @@ async def account_hardcover_unlink():
     account = accounts.current_account()
     if account.get("implicit"):
         return jsonify({"status": "error", "message": "Sign-in is off; nothing to unlink."}), 400
-    previous = str(account.get("hardcover_token") or "").strip()
-    account_store.set_hardcover_link(account["id"], None)
-    if previous:
-        await close_personal_hardcover_clients(previous)
-    account.update(hardcover_token=None, hardcover_username="")
+    await unlink_hardcover_account(account)
     return jsonify({"status": "success", "message": "Unlinked your Hardcover account.",
                     **account_hardcover_payload(account)})
+
+
+# Administrators manage anyone's link from Settings -> Users (admin-only: not in the gate map).
+@app.route('/api/users/<int:user_id>/hardcover', methods=['POST'])
+async def admin_user_hardcover_link(user_id: int):
+    user = account_store.get_user(user_id)
+    if user is None:
+        return jsonify({"status": "error", "message": "User not found."}), 404
+    data = await request.get_json(silent=True) or {}
+    username, error = await link_hardcover_account(user, data.get("token"), by=accounts.current_account()["username"])
+    if username is None:
+        return jsonify({"status": "error", "message": error}), 400
+    return jsonify({"status": "success", "hardcover_username": username,
+                    "message": f"Linked {user['username']} to Hardcover account {username}."})
+
+
+@app.route('/api/users/<int:user_id>/hardcover', methods=['DELETE'])
+async def admin_user_hardcover_unlink(user_id: int):
+    user = account_store.get_user(user_id)
+    if user is None:
+        return jsonify({"status": "error", "message": "User not found."}), 404
+    await unlink_hardcover_account(user)
+    return jsonify({"status": "success", "message": f"Unlinked {user['username']}'s Hardcover account."})
 
 
 @app.route('/mam/search', methods=['GET'])

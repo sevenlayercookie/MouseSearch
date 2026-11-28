@@ -528,11 +528,15 @@
                 : ROLE_TEXT[user.role] || user.role;
             const signIn = [user.has_password ? 'password' : null, ...(user.identities || []).map((i) => `proxy: ${i.subject}`)]
                 .filter(Boolean).join(', ') || 'no sign-in method';
+            const hardcover = user.hardcover_linked
+                ? `<div class="small text-body-secondary"><img src="${BASE}/static/icons/hardcover.png" alt="" class="settings-menu-icon me-1">Hardcover: ${escapeHtml(user.hardcover_username)}</div>`
+                : '';
             return `
                 <tr>
                   <td>
                     <div class="fw-semibold">${escapeHtml(user.display_name || user.username)}${you}${disabled}</div>
                     <div class="small text-body-secondary">${escapeHtml(user.username)} · ${escapeHtml(signIn)} · last sign-in ${escapeHtml(relativeTime(user.last_login_at))}</div>
+                    ${hardcover}
                   </td>
                   <td class="small">${escapeHtml(access)}</td>
                   <td class="text-end"><button type="button" class="btn btn-sm btn-outline-secondary" data-user-edit="${user.id}">Edit</button></td>
@@ -581,6 +585,7 @@
             <span class="badge text-bg-light border me-1">proxy: ${escapeHtml(i.subject)}
               <button type="button" class="btn btn-link btn-sm p-0 ms-1 align-baseline" data-unlink-subject="${escapeHtml(i.subject)}" aria-label="Unlink">×</button>
             </span>`).join('');
+        renderUserHardcover(isNew ? null : user);
         $('user-edit-enabled').checked = isNew ? true : !!user.enabled;
         const isSelf = !isNew && user.id === usersData.current_user_id;
         $('user-edit-enabled-row').classList.toggle('d-none', isNew || isSelf);
@@ -589,6 +594,27 @@
         showError($('user-edit-error'), '');
         updateRoleHelp();
         bootstrap.Modal.getOrCreateInstance($('userEditModal')).show();
+    }
+
+    function renderUserHardcover(user) {
+        const status = $('user-edit-hardcover-status');
+        if (!status) return;
+        const linked = !!user?.hardcover_linked;
+        status.innerHTML = linked
+            ? `Linked to <strong>${escapeHtml(user.hardcover_username)}</strong>.`
+            : 'Not linked to Hardcover.';
+        $('user-edit-hardcover-token').value = '';
+        $('user-edit-hardcover-token').placeholder = linked ? 'Paste a new token to replace it' : 'Hardcover API token';
+        $('user-edit-hardcover-unlink').classList.toggle('d-none', !linked);
+    }
+
+    async function saveUserHardcover(id) {
+        const tokenInput = $('user-edit-hardcover-token');
+        const token = tokenInput ? tokenInput.value.trim() : '';
+        if (!token) return null;
+        const data = await api(`/api/users/${id}/hardcover`, { method: 'POST', body: { token } });
+        renderUserHardcover({ hardcover_linked: true, hardcover_username: data.hardcover_username });
+        return data;
     }
 
     async function saveUser(event) {
@@ -608,18 +634,27 @@
         try {
             if (!id) {
                 const data = await api('/api/users', { method: 'POST', body: { ...fields, password, proxy_subject: proxySubject } });
+                // From here on the modal edits the new account, so a failed
+                // Hardcover link can be retried without creating it twice.
+                $('user-edit-id').value = data.user.id;
+                $('userEditModalLabel').textContent = `Edit ${data.user.username}`;
+                $('user-edit-password').value = '';
+                $('user-edit-proxy-subject').value = '';
+                await saveUserHardcover(data.user.id);
                 toast(data.message, 'success');
             } else {
                 if (!$('user-edit-enabled-row').classList.contains('d-none')) fields.enabled = $('user-edit-enabled').checked;
                 await api(`/api/users/${id}`, { method: 'PATCH', body: fields });
                 if (password) await api(`/api/users/${id}/password`, { method: 'POST', body: { password } });
                 if (proxySubject) await api(`/api/users/${id}/identities`, { method: 'POST', body: { subject: proxySubject } });
+                await saveUserHardcover(id);
                 toast(`Saved ${fields.username}.`, 'success');
             }
             bootstrap.Modal.getOrCreateInstance($('userEditModal')).hide();
             loadAdminData();
         } catch (error) {
             showError(errorEl, error.message);
+            loadAdminData();
         } finally {
             setBusy(save, false);
         }
@@ -736,6 +771,16 @@
                 const data = await api(`/api/users/${id}`, { method: 'DELETE' });
                 toast(data.message, 'success');
                 bootstrap.Modal.getOrCreateInstance($('userEditModal')).hide();
+                loadAdminData();
+            } catch (error) {
+                showError($('user-edit-error'), error.message);
+            }
+        });
+        $('user-edit-hardcover-unlink')?.addEventListener('click', async () => {
+            try {
+                const data = await api(`/api/users/${$('user-edit-id').value}/hardcover`, { method: 'DELETE' });
+                renderUserHardcover(null);
+                toast(data.message, 'success');
                 loadAdminData();
             } catch (error) {
                 showError($('user-edit-error'), error.message);

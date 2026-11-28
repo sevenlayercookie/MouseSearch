@@ -649,6 +649,38 @@ class HardcoverLinkTests(AppAuthTestCase):
         self.assertFalse((await gone.get_json())["linked"])
         self.assertIsNone(store.get_user(member["id"])["hardcover_token"])
 
+    async def test_administrators_manage_other_users_links(self):
+        member = self.add_user("kid")
+        admin = await self.sign_in("admin")
+        with patch.object(app_module, "verify_personal_hardcover_token", AsyncMock(return_value=(None, "expired"))):
+            bad = await admin.post(f"/api/users/{member['id']}/hardcover", json={"token": "old"}, headers=SAME_ORIGIN)
+        self.assertEqual(bad.status_code, 400)
+        self.assertIsNone(store.get_user(member["id"])["hardcover_token"])
+        with patch.object(app_module, "verify_personal_hardcover_token", AsyncMock(return_value=("kidreads", ""))):
+            ok = await admin.post(f"/api/users/{member['id']}/hardcover", json={"token": "kid-token"}, headers=SAME_ORIGIN)
+        self.assertEqual((ok.status_code, (await ok.get_json())["hardcover_username"]), (200, "kidreads"))
+        self.assertEqual(store.get_user(member["id"])["hardcover_token"], "kid-token")
+
+        listing = await admin.get("/api/users")
+        row = next(u for u in (await listing.get_json())["users"] if u["username"] == "kid")
+        self.assertEqual((row["hardcover_linked"], row["hardcover_username"]), (True, "kidreads"))
+        self.assertNotIn("kid-token", await listing.get_data(as_text=True))
+
+        gone = await admin.delete(f"/api/users/{member['id']}/hardcover", headers=SAME_ORIGIN)
+        self.assertEqual(gone.status_code, 200)
+        self.assertIsNone(store.get_user(member["id"])["hardcover_token"])
+        missing = await admin.post("/api/users/9999/hardcover", json={"token": "x"}, headers=SAME_ORIGIN)
+        self.assertEqual(missing.status_code, 404)
+
+    async def test_users_cannot_change_someone_elses_link(self):
+        other = self.add_user("sibling")
+        self.add_user("kid")
+        client = await self.sign_in("kid")
+        for method in ("POST", "DELETE"):
+            response = await client.open(f"/api/users/{other['id']}/hardcover", method=method,
+                                         json={"token": "x"}, headers=SAME_ORIGIN)
+            self.assertEqual(response.status_code, 403)
+
     async def test_unlinked_members_cannot_use_the_shared_library(self):
         self.add_user("kid")
         client = await self.sign_in("kid")
