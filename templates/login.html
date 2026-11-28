@@ -16,7 +16,7 @@
 </head>
 
 <body class="bg-body-tertiary">
-  <main class="container px-3 login-page">
+  <main class="container px-3 login-page" id="login-page" data-base="{{ request.root_path }}" data-next="{{ next_path }}">
     <div class="d-flex justify-content-center align-items-center p-3 mb-3 text-white bg-purple rounded shadow-sm">
       <img src="{{ url_for('static', filename='favicon/favicon.svg') }}" alt="" width="48" height="48" class="me-2">
 
@@ -44,7 +44,7 @@
         <input type="hidden" name="next" value="{{ next_path }}">
         <div class="form-floating mb-3">
           <input type="text" class="form-control" id="username" name="username" value="{{ username }}"
-            placeholder="Username" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus>
+            placeholder="Username" autocomplete="username{{ ' webauthn' if passkeys_enabled else '' }}" autocapitalize="none" spellcheck="false" required autofocus>
           <label for="username">Username</label>
         </div>
         <div class="form-floating mb-3">
@@ -73,13 +73,34 @@
         {% endif %}
       </form>
 
+      {% if not setup_mode and (passkeys_enabled or oauth_providers) %}
+      <div class="login-divider my-3"><span>or</span></div>
+      <div class="d-grid gap-2">
+        {% if passkeys_enabled %}
+        <button type="button" class="btn btn-outline-secondary" id="passkey-signin">
+          <i class="bi bi-fingerprint me-1"></i>Sign in with a passkey
+        </button>
+        <div class="small text-danger d-none" id="passkey-error" role="alert"></div>
+        {% endif %}
+        {% for provider in oauth_providers %}
+        <a class="btn btn-outline-secondary" href="{{ request.root_path }}/auth/oauth/{{ provider.id }}/start?next={{ next_path | urlencode }}">
+          <i class="bi bi-{{ provider.icon }} me-1"></i>Continue with {{ provider.name }}
+        </a>
+        {% endfor %}
+      </div>
+      {% endif %}
+
       {% if not setup_mode %}
       <p class="text-body-secondary small mt-3 mb-0">
-        Forgot your password? Ask your MouseSearch administrator to reset it.
+        Can't sign in? Ask your MouseSearch administrator for a sign-in link.
       </p>
       {% endif %}
     </div>
   </main>
+  {% if passkeys_enabled %}
+  <script src="{{ url_for('static', filename='js/passkeys.js', v=STATIC_ASSET_VERSION) }}"></script>
+  <script src="{{ url_for('static', filename='js/login.js', v=STATIC_ASSET_VERSION) }}"></script>
+  {% endif %}
 </body>
 
 </html>

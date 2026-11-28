@@ -48,6 +48,7 @@ from hardcover.resolver import HardcoverBatchRunner, HardcoverEnrichmentConfig, 
 from watches import runner as watch_runner, store as watch_store
 from watches.routes import watches_bp
 from accounts import book_requests as account_requests, core as accounts, routes as account_routes, store as account_store
+from accounts import oauth as account_oauth, passkeys as account_passkeys
 from accounts.permissions import CAP_ADMIN, CAP_REQUEST, POLICY_UNRESTRICTED, direct_download_decision, has_capability
 
 # --- SCHEDULER AND STATE SETUP ---
@@ -1124,7 +1125,7 @@ def get_app_version():
 def compute_static_asset_version() -> str:
     """Content hash of the app's own JS/CSS, appended to their URLs so browsers refetch them after an update."""
     digest = hashlib.sha1()
-    for rel_path in ("js/main.js", "js/watches.js", "js/accounts.js", "style.css"):
+    for rel_path in ("js/main.js", "js/watches.js", "js/accounts.js", "js/passkeys.js", "js/login.js", "style.css"):
         try:
             digest.update((Path(app.static_folder) / rel_path).read_bytes())
         except OSError:
@@ -1245,6 +1246,8 @@ account_store.configure(DATA_PATH / "users.db")
 accounts.init_app(app)
 app.register_blueprint(account_routes.accounts_bp)
 app.register_blueprint(account_requests.book_requests_bp)
+app.register_blueprint(account_passkeys.passkeys_bp)
+app.register_blueprint(account_oauth.oauth_bp)
 ENV_FILE = Path(".env")
 
 

@@ -131,20 +131,148 @@
             const submit = form.querySelector('button[type="submit"]');
             setBusy(submit, true);
             try {
+                const settingFirstPassword = !$('account-current-password');
                 const data = await api('/api/account/password', {
                     method: 'POST',
-                    body: { current_password: $('account-current-password').value, new_password: next },
+                    body: { current_password: $('account-current-password')?.value, new_password: next },
                 });
                 form.reset();
                 showError(errorEl, '');
                 bootstrap.Modal.getOrCreateInstance($('accountPasswordModal')).hide();
                 toast(data.message, 'success');
+                if (settingFirstPassword) {
+                    window.location.reload();
+                    return;
+                }
+                loadSecurity();
             } catch (error) {
                 showError(errorEl, error.message);
             } finally {
                 setBusy(submit, false);
             }
         });
+    }
+
+    // ------------------------------------------------------------------ sign-in & security
+    const passkeys = window.MouseSearchPasskeys;
+
+    function renderSecurity(data) {
+        $('security-password-status').textContent = data.has_password ? 'You have a password.' : 'No password set.';
+        $('security-password-button').textContent = data.has_password ? 'Change' : 'Set a password';
+
+        const passkeySection = $('security-passkeys-section');
+        passkeySection.classList.toggle('d-none', !data.passkeys_enabled);
+        const list = $('security-passkey-list');
+        list.innerHTML = (data.passkeys || []).map((item) => `
+            <li class="list-group-item px-0 d-flex justify-content-between align-items-center">
+              <div>
+                <div class="fw-semibold"><i class="bi bi-fingerprint me-1"></i>${escapeHtml(item.name)}</div>
+                <div class="small text-body-secondary">Added ${escapeHtml(relativeTime(item.created_at))} · last used ${escapeHtml(relativeTime(item.last_used_at))}${item.synced ? ' · synced' : ''}</div>
+              </div>
+              <button type="button" class="btn btn-sm btn-outline-danger" data-passkey-remove="${escapeHtml(item.id)}">Remove</button>
+            </li>`).join('') || '<li class="list-group-item px-0 small text-body-secondary">No passkeys yet.</li>';
+        const reason = passkeys ? passkeys.unavailableReason() : 'Passkeys are unavailable.';
+        $('security-passkey-add').disabled = !!reason;
+        $('security-passkey-note').textContent = reason;
+
+        const providers = data.providers || [];
+        $('security-providers-section').classList.toggle('d-none', !providers.length);
+        $('security-provider-list').innerHTML = providers.map((provider) => `
+            <li class="list-group-item px-0 d-flex justify-content-between align-items-center">
+              <div>
+                <div class="fw-semibold"><i class="bi bi-${escapeHtml(provider.icon)} me-1"></i>${escapeHtml(provider.name)}</div>
+                <div class="small text-body-secondary">${provider.linked ? `Linked${provider.label ? `: ${escapeHtml(provider.label)}` : ''}` : 'Not linked'}</div>
+              </div>
+              ${provider.linked
+                ? `<button type="button" class="btn btn-sm btn-outline-secondary" data-provider-unlink="${escapeHtml(provider.id)}">Unlink</button>`
+                : `<a class="btn btn-sm btn-primary" href="${BASE}/auth/oauth/${encodeURIComponent(provider.id)}/start?intent=link&next=/">Link</a>`}
+            </li>`).join('');
+    }
+
+    async function loadSecurity() {
+        if (!$('accountSecurityModal')) return;
+        showError($('security-error'), '');
+        try {
+            renderSecurity(await api('/api/account/sign-in-methods'));
+        } catch (error) {
+            showError($('security-error'), error.message);
+        }
+    }
+
+    async function addPasskey() {
+        const button = $('security-passkey-add');
+        setBusy(button, true);
+        showError($('security-error'), '');
+        try {
+            const { ceremony, options } = await api('/api/account/passkeys/register/options', { method: 'POST' });
+            const credential = await passkeys.create(options);
+            const data = await api('/api/account/passkeys/register/verify', {
+                method: 'POST', body: { ceremony, credential, name: $('security-passkey-name').value.trim() },
+            });
+            $('security-passkey-name').value = '';
+            toast(data.message, 'success');
+            loadSecurity();
+        } catch (error) {
+            showError($('security-error'), error.name ? passkeys.friendlyError(error) : error.message);
+        } finally {
+            setBusy(button, false);
+        }
+    }
+
+    function initSecurity() {
+        const modal = $('accountSecurityModal');
+        if (!modal) return;
+        modal.addEventListener('show.bs.modal', loadSecurity);
+        $('security-passkey-add').addEventListener('click', addPasskey);
+        $('security-passkey-list').addEventListener('click', async (event) => {
+            const button = event.target.closest('[data-passkey-remove]');
+            if (!button || !window.confirm('Remove this passkey? You won\'t be able to sign in with it any more.')) return;
+            try {
+                const data = await api(`/api/account/passkeys/${encodeURIComponent(button.dataset.passkeyRemove)}`, { method: 'DELETE' });
+                toast(data.message, 'success');
+                loadSecurity();
+            } catch (error) {
+                showError($('security-error'), error.message);
+            }
+        });
+        $('security-provider-list').addEventListener('click', async (event) => {
+            const button = event.target.closest('[data-provider-unlink]');
+            if (!button) return;
+            try {
+                await api(`/api/account/oauth/${encodeURIComponent(button.dataset.providerUnlink)}`, { method: 'DELETE' });
+                toast('Unlinked.', 'success');
+                loadSecurity();
+            } catch (error) {
+                showError($('security-error'), error.message);
+            }
+        });
+        $('security-signout-others').addEventListener('click', async () => {
+            try {
+                const data = await api('/api/account/sessions/revoke', { method: 'POST' });
+                toast(data.message, 'success');
+            } catch (error) {
+                showError($('security-error'), error.message);
+            }
+        });
+    }
+
+    // Messages from redirects (one-time sign-in link, linking an external account).
+    function showNotice() {
+        const params = new URLSearchParams(window.location.search);
+        const notice = params.get('notice');
+        if (!notice) return;
+        params.delete('notice');
+        const query = params.toString();
+        history.replaceState(history.state, '', `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`);
+        const notices = {
+            welcome: ['Welcome! Add a passkey or a password so you can sign in again later.', 'info', true],
+            'oauth-linked': ['Account linked. You can now sign in with it.', 'success', true],
+            'oauth-taken': ['That account is already linked to a different MouseSearch user.', 'warning', true],
+        };
+        const [message, type, openSecurity] = notices[notice] || [];
+        if (!message) return;
+        setTimeout(() => toast(message, type), 300);
+        if (openSecurity && $('accountSecurityModal')) bootstrap.Modal.getOrCreateInstance($('accountSecurityModal')).show();
     }
 
     // ------------------------------------------------------------------ hardcover account
@@ -512,6 +640,10 @@
             : '';
         $('auth-webhook-example').value = s.AUTH_WEBHOOK_TOKEN ? webhookExample(s.AUTH_WEBHOOK_TOKEN) : 'Created when sign-in is turned on.';
         $('auth-webhook-header-name').textContent = payload.webhook_header;
+        $('auth-passkeys-enabled').checked = !!s.AUTH_PASSKEYS_ENABLED;
+        $('auth-public-url').value = s.AUTH_PUBLIC_URL || '';
+        $('auth-public-url').placeholder = payload.detected_public_url || 'https://books.example.com';
+        $('auth-public-url-hint').textContent = `Passkeys and sign-in providers need one fixed address. Blank uses the address in your browser (now ${payload.detected_public_url}).`;
     }
 
     function renderUsers() {
@@ -526,8 +658,11 @@
             const access = user.role === 'user'
                 ? `${ROLE_TEXT.user}: ${POLICY_TEXT[user.download_policy] || user.download_policy}`
                 : ROLE_TEXT[user.role] || user.role;
-            const signIn = [user.has_password ? 'password' : null, ...(user.identities || []).map((i) => `proxy: ${i.subject}`)]
-                .filter(Boolean).join(', ') || 'no sign-in method';
+            const signIn = [
+                user.has_password ? 'password' : null,
+                user.passkey_count ? `${user.passkey_count} passkey${user.passkey_count === 1 ? '' : 's'}` : null,
+                ...(user.identities || []).map(identityLabel),
+            ].filter(Boolean).join(', ') || 'no sign-in method yet';
             const hardcover = user.hardcover_linked
                 ? `<div class="small text-body-secondary"><img src="${BASE}/static/icons/hardcover.png" alt="" class="settings-menu-icon me-1">Hardcover: ${escapeHtml(user.hardcover_username)}</div>`
                 : '';
@@ -546,14 +681,206 @@
 
     async function loadAdminData() {
         try {
-            const [settings, users] = await Promise.all([api('/api/auth/settings'), api('/api/users')]);
+            const [settings, users, providers] = await Promise.all([
+                api('/api/auth/settings'), api('/api/users'), api('/api/auth/oauth/providers'),
+            ]);
+            providerData = providers;
             usersData = users;
             renderAuthSettings(settings);
             renderUsers();
+            renderProviders();
         } catch (error) {
             $('auth-settings-message').textContent = error.message;
             $('auth-settings-message').className = 'small text-center mt-2 text-danger';
         }
+    }
+
+    let providerData = { providers: [], presets: {}, callback_base: '' };
+
+    function identityLabel(identity) {
+        if (identity.provider === 'proxy') return `proxy: ${identity.subject}`;
+        const id = identity.provider.replace(/^oauth:/, '');
+        const provider = (providerData.providers || []).find((p) => p.id === id);
+        return `${provider ? provider.name : id}: ${identity.label || identity.subject}`;
+    }
+
+    function renderUserSignIn(user) {
+        const section = $('user-edit-signin-section');
+        if (!section) return;
+        section.classList.toggle('d-none', !user || !authSettings?.settings.AUTH_ENABLED);
+        $('user-edit-signin-link-box').classList.add('d-none');
+        if (!user) return;
+        const parts = [
+            user.has_password ? 'Password' : 'No password',
+            `${user.passkey_count || 0} passkey${user.passkey_count === 1 ? '' : 's'}`,
+            `${(user.identities || []).length} linked account${(user.identities || []).length === 1 ? '' : 's'}`,
+        ];
+        $('user-edit-signin-summary').textContent = parts.join(' · ');
+        $('user-edit-passkeys-remove').classList.toggle('d-none', !user.passkey_count);
+    }
+
+    const PRESET_HELP = {
+        google: 'In Google Cloud Console → APIs & Services → Credentials, create an OAuth client ID of type "Web application" and add the redirect URI.',
+        apple: 'Needs an Apple Developer account: a Services ID (the client ID) with Sign in with Apple, a Sign in with Apple key (.p8) and your Team ID. Apple only redirects to HTTPS addresses on a real domain.',
+        microsoft: 'In Microsoft Entra ID → App registrations, register an app, add a "Web" redirect URI and create a client secret.',
+        facebook: 'At developers.facebook.com, create an app with Facebook Login and add the redirect URI under Valid OAuth Redirect URIs.',
+        github: 'In GitHub → Settings → Developer settings → OAuth Apps, create an app with this callback URL.',
+        oidc: 'Works with Authentik, Keycloak, Authelia, GitLab, Zitadel and other OpenID Connect providers. Use the issuer URL from their OpenID Connect settings.',
+        oauth2: 'For services without OpenID Connect. Fill in the endpoints and which user-info fields hold the account details.',
+    };
+    const PROVIDER_FIELDS = {
+        'oauth-name': 'name', 'oauth-client-id': 'client_id', 'oauth-issuer': 'issuer', 'oauth-tenant': 'tenant',
+        'oauth-apple-team': 'apple_team_id', 'oauth-apple-key-id': 'apple_key_id', 'oauth-authorize-url': 'authorize_url',
+        'oauth-token-url': 'token_url', 'oauth-userinfo-url': 'userinfo_url', 'oauth-subject-field': 'subject_field',
+        'oauth-email-field': 'email_field', 'oauth-name-field': 'name_field', 'oauth-username-field': 'username_field',
+        'oauth-email-verified-field': 'email_verified_field', 'oauth-scopes': 'scopes', 'oauth-icon': 'icon',
+        'oauth-allowed-emails': 'allowed_emails', 'oauth-token-auth': 'token_auth',
+    };
+    const PROVIDER_CHECKS = {
+        'oauth-trust-email': 'trust_email', 'oauth-pkce': 'pkce', 'oauth-enabled': 'enabled', 'oauth-auto-create': 'auto_create',
+    };
+
+    function renderProviders() {
+        const list = $('oauth-provider-list');
+        if (!list) return;
+        list.innerHTML = (providerData.providers || []).map((p) => `
+            <li class="list-group-item px-0 d-flex justify-content-between align-items-center">
+              <div>
+                <div class="fw-semibold"><i class="bi bi-${escapeHtml(p.icon)} me-1"></i>${escapeHtml(p.name)}
+                  ${p.enabled ? '' : '<span class="badge text-bg-secondary ms-1">hidden</span>'}
+                  ${p.auto_create ? '<span class="badge text-bg-info ms-1">creates accounts</span>' : ''}</div>
+                <div class="small text-body-secondary text-break">${escapeHtml(p.redirect_uri)}</div>
+              </div>
+              <button type="button" class="btn btn-sm btn-outline-secondary" data-provider-edit="${escapeHtml(p.id)}">Edit</button>
+            </li>`).join('') || '<li class="list-group-item px-0 small text-body-secondary">No sign-in providers yet.</li>';
+    }
+
+    function syncPresetFields(preset, { fillDefaults }) {
+        const data = providerData.presets[preset] || {};
+        const kind = data.type === 'oauth2' ? 'oauth2' : 'oidc';
+        document.querySelectorAll('#oauthProviderModal [data-oauth-show]').forEach((el) => {
+            const shows = el.dataset.oauthShow.split(' ');
+            // Generic fields only for the generic types; presets pin them.
+            const visible = shows.includes(preset) || (['oidc', 'oauth2'].includes(preset) && shows.includes(kind));
+            el.classList.toggle('d-none', !visible);
+        });
+        document.querySelectorAll('#oauthProviderModal [data-oauth-hide]').forEach((el) => {
+            el.classList.toggle('d-none', el.dataset.oauthHide.split(' ').includes(preset));
+        });
+        $('oauth-client-id-label').textContent = preset === 'apple' ? 'Services ID (client ID)' : 'Client ID';
+        $('oauth-preset-help').textContent = PRESET_HELP[preset] || '';
+        if (fillDefaults) {
+            Object.entries(PROVIDER_FIELDS).forEach(([field, key]) => {
+                if (['oauth-client-id', 'oauth-allowed-emails'].includes(field)) return;
+                $(field).value = data[key] ?? (key === 'token_auth' ? 'post' : '');
+            });
+            $('oauth-trust-email').checked = !!data.trust_email;
+            $('oauth-pkce').checked = data.pkce !== false;
+            if (!$('oauth-id').value || $('oauth-id').dataset.auto === '1') {
+                $('oauth-id').value = ['oidc', 'oauth2'].includes(preset) ? '' : preset;
+                $('oauth-id').dataset.auto = '1';
+            }
+        }
+        updateRedirectPreview();
+    }
+
+    function updateRedirectPreview() {
+        const id = $('oauth-id').value.trim().toLowerCase() || '<id>';
+        $('oauth-redirect-uri').textContent = `${providerData.callback_base}${id}/callback`;
+    }
+
+    function openProviderEditor(provider) {
+        const isNew = !provider;
+        $('oauthProviderModalLabel').textContent = isNew ? 'Add sign-in provider' : `Edit ${provider.name}`;
+        $('oauth-original-id').value = isNew ? '' : provider.id;
+        $('oauth-preset').value = isNew ? 'google' : provider.preset;
+        $('oauth-preset').disabled = !isNew;
+        $('oauth-id').value = isNew ? '' : provider.id;
+        $('oauth-id').disabled = !isNew;
+        $('oauth-id').dataset.auto = isNew ? '1' : '0';
+        $('oauth-client-secret').value = '';
+        $('oauth-apple-key').value = '';
+        $('oauth-client-secret').placeholder = provider?.client_secret_set ? 'Saved (leave blank to keep)' : 'Client secret';
+        $('oauth-apple-key').placeholder = provider?.apple_private_key_set ? 'Saved (leave blank to keep)' : '-----BEGIN PRIVATE KEY-----';
+        $('oauth-client-id').value = provider?.client_id || '';
+        $('oauth-allowed-emails').value = provider?.allowed_emails || '';
+        syncPresetFields($('oauth-preset').value, { fillDefaults: isNew });
+        if (!isNew) {
+            Object.entries(PROVIDER_FIELDS).forEach(([field, key]) => { $(field).value = provider[key] ?? ''; });
+            Object.entries(PROVIDER_CHECKS).forEach(([field, key]) => { $(field).checked = !!provider[key]; });
+        } else {
+            $('oauth-enabled').checked = true;
+            $('oauth-auto-create').checked = false;
+        }
+        $('oauth-delete').classList.toggle('d-none', isNew);
+        $('oauth-test').classList.toggle('d-none', isNew);
+        showError($('oauth-error'), '');
+        $('oauth-test-result').classList.add('d-none');
+        bootstrap.Modal.getOrCreateInstance($('oauthProviderModal')).show();
+    }
+
+    async function saveProvider(event) {
+        event.preventDefault();
+        const body = { preset: $('oauth-preset').value, id: $('oauth-id').value.trim().toLowerCase(),
+                       original_id: $('oauth-original-id').value || undefined,
+                       client_secret: $('oauth-client-secret').value, apple_private_key: $('oauth-apple-key').value };
+        Object.entries(PROVIDER_FIELDS).forEach(([field, key]) => { body[key] = $(field).value.trim(); });
+        Object.entries(PROVIDER_CHECKS).forEach(([field, key]) => { body[key] = $(field).checked; });
+        const button = $('oauth-save');
+        setBusy(button, true);
+        try {
+            const data = await api('/api/auth/oauth/providers', { method: 'POST', body });
+            toast(data.message, 'success');
+            $('oauth-original-id').value = data.provider.id;
+            $('oauth-id').disabled = true;
+            $('oauth-preset').disabled = true;
+            $('oauth-delete').classList.remove('d-none');
+            $('oauth-test').classList.remove('d-none');
+            showError($('oauth-error'), '');
+            loadAdminData();
+        } catch (error) {
+            showError($('oauth-error'), error.message);
+        } finally {
+            setBusy(button, false);
+        }
+    }
+
+    function initProviderEditor() {
+        const modal = $('oauthProviderModal');
+        if (!modal) return;
+        modal.addEventListener('input', (event) => event.stopPropagation());
+        $('oauth-provider-add').addEventListener('click', () => openProviderEditor(null));
+        $('oauth-provider-list').addEventListener('click', (event) => {
+            const button = event.target.closest('[data-provider-edit]');
+            const provider = button && providerData.providers.find((p) => p.id === button.dataset.providerEdit);
+            if (provider) openProviderEditor(provider);
+        });
+        $('oauth-preset').addEventListener('change', () => syncPresetFields($('oauth-preset').value, { fillDefaults: true }));
+        $('oauth-id').addEventListener('input', () => { $('oauth-id').dataset.auto = '0'; updateRedirectPreview(); });
+        $('oauth-provider-form').addEventListener('submit', saveProvider);
+        $('oauth-delete').addEventListener('click', async () => {
+            const id = $('oauth-original-id').value;
+            if (!window.confirm('Remove this sign-in provider? People who only sign in with it will need another way in.')) return;
+            try {
+                const data = await api(`/api/auth/oauth/providers/${encodeURIComponent(id)}`, { method: 'DELETE' });
+                toast(data.message, 'success');
+                bootstrap.Modal.getOrCreateInstance(modal).hide();
+                loadAdminData();
+            } catch (error) {
+                showError($('oauth-error'), error.message);
+            }
+        });
+        $('oauth-test').addEventListener('click', async () => {
+            const result = $('oauth-test-result');
+            try {
+                const data = await api(`/api/auth/oauth/providers/${encodeURIComponent($('oauth-original-id').value)}/test`, { method: 'POST' });
+                result.textContent = data.message;
+                result.className = `alert small mb-0 mt-2 ${data.status === 'success' ? 'alert-success' : 'alert-warning'}`;
+            } catch (error) {
+                result.textContent = error.message;
+                result.className = 'alert alert-warning small mb-0 mt-2';
+            }
+        });
     }
 
     function updateRoleHelp() {
@@ -578,13 +905,15 @@
         $('user-edit-password').value = '';
         $('user-edit-password-label').textContent = isNew ? 'Password' : 'New password (leave blank to keep)';
         $('user-edit-password-help').textContent = isNew
-            ? 'At least 8 characters. Can be left blank for proxy-only accounts.'
+            ? 'At least 8 characters. Leave blank to send a sign-in link instead (for passkeys or a linked account).'
             : 'Setting a password signs this user out of their other devices.';
         $('user-edit-proxy-subject').value = '';
         $('user-edit-identities').innerHTML = (user?.identities || []).map((i) => `
-            <span class="badge text-bg-light border me-1">proxy: ${escapeHtml(i.subject)}
-              <button type="button" class="btn btn-link btn-sm p-0 ms-1 align-baseline" data-unlink-subject="${escapeHtml(i.subject)}" aria-label="Unlink">×</button>
+            <span class="badge text-bg-light border me-1">${escapeHtml(identityLabel(i))}
+              <button type="button" class="btn btn-link btn-sm p-0 ms-1 align-baseline" data-unlink-subject="${escapeHtml(i.subject)}"
+                data-unlink-provider="${escapeHtml(i.provider)}" aria-label="Unlink">×</button>
             </span>`).join('');
+        renderUserSignIn(user);
         renderUserHardcover(isNew ? null : user);
         $('user-edit-enabled').checked = isNew ? true : !!user.enabled;
         const isSelf = !isNew && user.id === usersData.current_user_id;
@@ -673,6 +1002,8 @@
             AUTH_PROXY_AUTO_CREATE: $('auth-proxy-auto-create').checked,
             AUTH_PROXY_LOGOUT_URL: $('auth-proxy-logout-url').value,
             AUTH_TRUSTED_ORIGINS: $('auth-trusted-origins').value,
+            AUTH_PASSKEYS_ENABLED: $('auth-passkeys-enabled').checked,
+            AUTH_PUBLIC_URL: $('auth-public-url').value.trim(),
         };
         const wasEnabled = !!authSettings?.settings.AUTH_ENABLED;
         if (wantEnabled !== wasEnabled) {
@@ -754,6 +1085,7 @@
         });
 
         $('users-add-button').addEventListener('click', () => openUserEditor(null));
+        initProviderEditor();
         $('users-table-body').addEventListener('click', (event) => {
             const button = event.target.closest('[data-user-edit]');
             if (!button) return;
@@ -771,6 +1103,36 @@
                 const data = await api(`/api/users/${id}`, { method: 'DELETE' });
                 toast(data.message, 'success');
                 bootstrap.Modal.getOrCreateInstance($('userEditModal')).hide();
+                loadAdminData();
+            } catch (error) {
+                showError($('user-edit-error'), error.message);
+            }
+        });
+        $('user-edit-signin-link')?.addEventListener('click', async () => {
+            try {
+                const data = await api(`/api/users/${$('user-edit-id').value}/signin-link`, { method: 'POST' });
+                $('user-edit-signin-link-url').value = data.url;
+                $('user-edit-signin-link-box').classList.remove('d-none');
+                $('user-edit-signin-link-url').select();
+                toast(data.message, 'success');
+            } catch (error) {
+                showError($('user-edit-error'), error.message);
+            }
+        });
+        $('user-edit-signin-link-copy')?.addEventListener('click', async () => {
+            try {
+                await navigator.clipboard.writeText($('user-edit-signin-link-url').value);
+                toast('Copied.', 'success');
+            } catch (error) {
+                $('user-edit-signin-link-url').select();
+            }
+        });
+        $('user-edit-passkeys-remove')?.addEventListener('click', async () => {
+            if (!window.confirm('Remove all of this user\'s passkeys?')) return;
+            try {
+                const data = await api(`/api/users/${$('user-edit-id').value}/passkeys`, { method: 'DELETE' });
+                toast(data.message, 'success');
+                $('user-edit-passkeys-remove').classList.add('d-none');
                 loadAdminData();
             } catch (error) {
                 showError($('user-edit-error'), error.message);
@@ -799,7 +1161,7 @@
             if (!button) return;
             try {
                 await api(`/api/users/${$('user-edit-id').value}/identities`, {
-                    method: 'DELETE', body: { subject: button.dataset.unlinkSubject },
+                    method: 'DELETE', body: { subject: button.dataset.unlinkSubject, provider: button.dataset.unlinkProvider },
                 });
                 button.closest('.badge')?.remove();
                 loadAdminData();
@@ -813,6 +1175,8 @@
 
     document.addEventListener('DOMContentLoaded', () => {
         initAccountMenu();
+        initSecurity();
+        showNotice();
         initHardcoverLink();
         initRequestFlow();
         initRequestsPanel();

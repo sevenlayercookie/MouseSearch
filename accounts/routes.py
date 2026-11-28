@@ -8,11 +8,14 @@ from __future__ import annotations
 
 import asyncio
 import re
+from urllib.parse import urlparse
 from typing import Awaitable, Callable
 
 from quart import Blueprint, current_app, g, jsonify, redirect, render_template, request
 
-from . import core, store
+from datetime import timedelta
+
+from . import core, oauth, store
 from .permissions import (
     DOWNLOAD_POLICIES,
     POLICY_LABELS,
@@ -36,6 +39,15 @@ def configure(*, save_settings: Callable[[dict], Awaitable[None]]) -> None:
     _save_settings = save_settings
 
 
+async def save_settings_changes(changes: dict) -> None:
+    if _save_settings is None:
+        raise RuntimeError("settings storage is not configured")
+    await _save_settings(changes)
+
+
+SIGNIN_LINK_LIFETIME = timedelta(days=3)
+
+
 async def _json_body() -> dict:
     data = await request.get_json(silent=True)
     return data if isinstance(data, dict) else {}
@@ -50,18 +62,24 @@ def _wants_json() -> bool:
 
 
 # --------------------------------------------------------------------------- sign in
-async def _render_login(*, error: str = "", username: str = "", status: int = 200):
+async def render_login_page(*, error: str = "", username: str = "", status: int = 200):
     setup_mode = store.count_users() == 0
+    next_value = request.args.get("next")
+    if next_value is None and request.method == "POST" and request.mimetype != "application/json":
+        next_value = (await request.form).get("next")
     html = await render_template(
         "login.html",
         error=error,
         username=username,
-        next_path=core.safe_next_path(request.args.get("next") or (await request.form).get("next")),
+        next_path=core.safe_next_path(next_value),
         setup_mode=setup_mode,
         proxy_enabled=core.proxy_enabled(),
         auth_error=getattr(g, "auth_error", None),
+        oauth_providers=[oauth.login_view(p) for p in oauth.configured_providers() if p["enabled"]],
+        passkeys_enabled=core.passkeys_enabled() and not setup_mode,
     )
     return html, status
+
 
 
 @accounts_bp.route("/login", methods=["GET"])
@@ -70,7 +88,7 @@ async def login_page():
         return redirect(f"{request.root_path}/")
     if core.current_account_or_none() is not None:
         return redirect(f"{request.root_path}{core.safe_next_path(request.args.get('next'))}")
-    return await _render_login()
+    return await render_login_page()
 
 
 async def _credentials() -> tuple[str, str, bool, str]:
@@ -97,7 +115,7 @@ async def login_submit():
             response.status_code = 429
             response.headers["Retry-After"] = str(retry_after)
             return response
-        return await _render_login(error=message, username=username, status=429)
+        return await render_login_page(error=message, username=username, status=429)
 
     user = await asyncio.to_thread(store.verify_credentials, username, password) if username else None
     if user is None:
@@ -106,7 +124,7 @@ async def login_submit():
         message = "That username and password don't match an active account."
         if _wants_json():
             return _error(message, 401)
-        return await _render_login(error=message, username=username, status=401)
+        return await render_login_page(error=message, username=username, status=401)
 
     core.login_throttle.succeeded(username)
     core.start_session(user, remember=remember)
@@ -114,6 +132,22 @@ async def login_submit():
     if _wants_json():
         return jsonify({"status": "success", "account": core.client_account_payload(user), "next": next_path})
     return redirect(f"{request.root_path}{next_path}")
+
+
+@accounts_bp.route("/login/link/<token>", methods=["GET"])
+async def signin_link(token: str):
+    """A one-time link from an administrator: signs that user in once."""
+    if not core.auth_enabled():
+        return redirect(f"{request.root_path}/")
+    user = store.redeem_signin_link(token)
+    if user is None:
+        return await render_login_page(
+            error="That sign-in link has expired or was already used. Ask your administrator for a new one.",
+            status=400,
+        )
+    core.start_session(user)
+    current_app.logger.info(f"[AUTH] '{user['username']}' signed in with a one-time link from {request.remote_addr}")
+    return redirect(f"{request.root_path}/?notice=welcome")
 
 
 @accounts_bp.route("/setup", methods=["POST"])
@@ -125,13 +159,13 @@ async def setup_submit():
     username = form.get("username", "").strip()
     password = form.get("password", "")
     if password != form.get("password_confirm", ""):
-        return await _render_login(error="The passwords don't match.", username=username, status=400)
+        return await render_login_page(error="The passwords don't match.", username=username, status=400)
     try:
         password_hash = await asyncio.to_thread(store.hash_password, store.validate_password(password))
         user = store.create_user(username, password_hash=password_hash, role=ROLE_ADMIN,
                                  download_policy="unrestricted")
     except store.AccountError as exc:
-        return await _render_login(error=str(exc), username=username, status=400)
+        return await render_login_page(error=str(exc), username=username, status=400)
     core.start_session(user)
     current_app.logger.info(f"[AUTH] First administrator '{user['username']}' created from the setup page")
     return redirect(f"{request.root_path}/")
@@ -174,6 +208,30 @@ async def change_password():
     password_hash = await asyncio.to_thread(store.hash_password, new_password)
     store.set_password_hash(account["id"], password_hash, keep_session_token=g.session_token)
     return jsonify({"status": "success", "message": "Password changed. Other devices have been signed out."})
+
+
+@accounts_bp.route("/api/account/sign-in-methods", methods=["GET"])
+async def my_sign_in_methods():
+    from .passkeys import public_passkey
+    account = core.current_account()
+    if account.get("implicit"):
+        return jsonify({"available": False})
+    identities = store.list_identities_for(account["id"])
+    providers = []
+    for provider in oauth.configured_providers():
+        if not provider["enabled"]:
+            continue
+        links = [i for i in identities if i["provider"] == oauth.PROVIDER_PREFIX + provider["id"]]
+        providers.append({**oauth.login_view(provider), "linked": bool(links),
+                          "label": links[0]["label"] if links else ""})
+    return jsonify({
+        "available": True,
+        "has_password": bool(store.get_user(account["id"])["has_password"]),
+        "passkeys_enabled": core.passkeys_enabled(),
+        "passkeys": [public_passkey(item) for item in store.list_passkeys(account["id"])],
+        "providers": providers,
+        "methods": core.sign_in_methods_for(account["id"]),
+    })
 
 
 @accounts_bp.route("/api/account/sessions", methods=["GET"])
@@ -221,8 +279,6 @@ async def create_user():
         password_hash = None
         if password:
             password_hash = await asyncio.to_thread(store.hash_password, store.validate_password(password))
-        elif not proxy_subject and not core.proxy_enabled():
-            raise store.AccountError("Set a password so this user can sign in.")
         user = store.create_user(
             data.get("username"),
             password_hash=password_hash,
@@ -265,8 +321,10 @@ async def set_user_password(user_id: int):
         return _error("User not found.", 404)
     try:
         if data.get("remove"):
-            if not store.list_identities_for(user_id) and not core.proxy_enabled():
-                raise store.AccountError("Without a password this user could not sign in at all.")
+            if core.sign_in_methods_for(user_id) == ["password"]:
+                raise store.AccountError(
+                    "That's this user's only way to sign in. Send them a sign-in link to set up a passkey first."
+                )
             store.set_password_hash(user_id, None)
             message = f"Removed {user['username']}'s password."
         else:
@@ -302,8 +360,38 @@ async def link_user_identity(user_id: int):
 @accounts_bp.route("/api/users/<int:user_id>/identities", methods=["DELETE"])
 async def unlink_user_identity(user_id: int):
     data = await _json_body()
-    removed = store.unlink_identity(user_id, core.PROXY_PROVIDER, str(data.get("subject") or ""))
+    provider = str(data.get("provider") or core.PROXY_PROVIDER)
+    removed = store.unlink_identity(user_id, provider, str(data.get("subject") or ""))
     return jsonify({"status": "success" if removed else "error"}), 200 if removed else 404
+
+
+@accounts_bp.route("/api/users/<int:user_id>/passkeys", methods=["DELETE"])
+async def remove_user_passkeys(user_id: int):
+    user = store.get_user(user_id)
+    if user is None:
+        return _error("User not found.", 404)
+    removed = store.delete_all_passkeys(user_id)
+    current_app.logger.info(f"[AUTH] {core.current_account()['username']} removed {removed} passkey(s) of '{user['username']}'")
+    return jsonify({"status": "success", "message": f"Removed {removed} passkey(s) from {user['username']}."})
+
+
+@accounts_bp.route("/api/users/<int:user_id>/signin-link", methods=["POST"])
+async def create_signin_link(user_id: int):
+    """A one-time link that signs this user in, to set up a passkey or password, or to recover access."""
+    user = store.get_user(user_id)
+    if user is None:
+        return _error("User not found.", 404)
+    if not user["enabled"]:
+        return _error("Enable the account first.")
+    token = store.create_signin_link(user_id, lifetime=SIGNIN_LINK_LIFETIME,
+                                     created_by=core.current_account()["username"])
+    current_app.logger.info(f"[AUTH] {core.current_account()['username']} created a sign-in link for '{user['username']}'")
+    return jsonify({
+        "status": "success",
+        "url": f"{core.public_base_url()}/login/link/{token}",
+        "expires_in_hours": int(SIGNIN_LINK_LIFETIME.total_seconds() // 3600),
+        "message": f"Sign-in link for {user['username']} created. It works once, for 3 days.",
+    })
 
 
 @accounts_bp.route("/api/users/<int:user_id>", methods=["DELETE"])
@@ -319,7 +407,8 @@ async def delete_user(user_id: int):
 
 
 # --------------------------------------------------------------------------- auth settings (admin)
-SETTING_KEYS = tuple(core.CONFIG_DEFAULTS)
+# Providers have their own API (accounts/oauth.py) that never returns secrets.
+SETTING_KEYS = tuple(key for key in core.CONFIG_DEFAULTS if key != "AUTH_OAUTH_PROVIDERS")
 
 
 def _settings_payload() -> dict:
@@ -329,7 +418,9 @@ def _settings_payload() -> dict:
     payload["AUTH_PROXY_ENABLED"] = core._bool(payload["AUTH_PROXY_ENABLED"])
     payload["AUTH_PROXY_AUTO_CREATE"] = core._bool(payload["AUTH_PROXY_AUTO_CREATE"])
     payload["AUTH_DEFAULT_DOWNLOAD_POLICY"] = core.default_download_policy()
+    payload["AUTH_PASSKEYS_ENABLED"] = core._bool(payload["AUTH_PASSKEYS_ENABLED"], True)
     return {
+        "detected_public_url": _detected_public_url(),
         "settings": payload,
         "user_count": store.count_users(),
         "admin_count": store.count_enabled_admins(),
@@ -345,8 +436,22 @@ async def get_auth_settings():
     return jsonify(_settings_payload())
 
 
+def _detected_public_url() -> str:
+    scheme = "https" if core._request_is_https() else "http"
+    host = request.headers.get("X-Forwarded-Host", "").split(",")[0].strip() or request.host
+    return f"{scheme}://{host}{request.root_path}"
+
+
 def _validate_settings(data: dict) -> dict:
     changes: dict = {}
+    if "AUTH_PASSKEYS_ENABLED" in data:
+        changes["AUTH_PASSKEYS_ENABLED"] = bool(data["AUTH_PASSKEYS_ENABLED"])
+    if "AUTH_PUBLIC_URL" in data:
+        url = str(data["AUTH_PUBLIC_URL"] or "").strip().rstrip("/")
+        parsed = urlparse(url) if url else None
+        if url and (parsed.scheme not in ("http", "https") or not parsed.netloc or parsed.query or parsed.fragment):
+            raise store.AccountError("The MouseSearch address must look like https://books.example.com (with any subpath).")
+        changes["AUTH_PUBLIC_URL"] = url
     if "AUTH_SESSION_DAYS" in data:
         try:
             days = int(data["AUTH_SESSION_DAYS"])

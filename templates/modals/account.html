@@ -3,16 +3,18 @@
   <div class="modal-dialog modal-dialog-centered">
     <form class="modal-content" id="account-password-form" novalidate>
       <div class="modal-header">
-        <h5 class="modal-title" id="accountPasswordModalLabel">Change password</h5>
+        <h5 class="modal-title" id="accountPasswordModalLabel">{{ 'Change password' if CURRENT_ACCOUNT.has_password else 'Set a password' }}</h5>
         <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
       </div>
       <div class="modal-body">
         <input type="text" class="d-none" autocomplete="username" value="{{ CURRENT_ACCOUNT.username }}" aria-hidden="true" tabindex="-1">
+        {% if CURRENT_ACCOUNT.has_password %}
         <div class="form-floating mb-2">
           <input type="password" class="form-control" id="account-current-password" placeholder="Current password"
             autocomplete="current-password">
           <label for="account-current-password">Current password</label>
         </div>
+        {% endif %}
         <div class="form-floating mb-2">
           <input type="password" class="form-control" id="account-new-password" placeholder="New password"
             autocomplete="new-password" required>
@@ -27,9 +29,55 @@
         <div class="alert alert-danger small mt-3 mb-0 d-none" id="account-password-error" role="alert"></div>
       </div>
       <div class="modal-footer">
-        <button type="submit" class="btn btn-primary">Change password</button>
+        <button type="submit" class="btn btn-primary">{{ 'Change password' if CURRENT_ACCOUNT.has_password else 'Set password' }}</button>
       </div>
     </form>
+  </div>
+</div>
+
+<div class="modal fade" id="accountSecurityModal" tabindex="-1" aria-labelledby="accountSecurityModalLabel" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="accountSecurityModalLabel"><i class="bi bi-shield-lock me-2"></i>Sign-in &amp; security</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <h6 class="text-uppercase section-title mb-2">Password</h6>
+        <div class="d-flex justify-content-between align-items-center mb-4">
+          <span class="small" id="security-password-status">…</span>
+          <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-toggle="modal"
+            data-bs-target="#accountPasswordModal" id="security-password-button">Change</button>
+        </div>
+
+        <div id="security-passkeys-section">
+          <h6 class="text-uppercase section-title mb-2">Passkeys</h6>
+          <p class="small text-body-secondary mb-2">
+            Sign in with your fingerprint, face or device PIN instead of a password.
+          </p>
+          <ul class="list-group list-group-flush mb-2" id="security-passkey-list"></ul>
+          <div class="input-group input-group-sm mb-1">
+            <input type="text" class="form-control" id="security-passkey-name" placeholder="Name (e.g. My phone)" maxlength="80">
+            <button type="button" class="btn btn-primary" id="security-passkey-add">
+              <i class="bi bi-fingerprint me-1"></i>Add a passkey
+            </button>
+          </div>
+          <div class="small text-body-secondary mb-4" id="security-passkey-note"></div>
+        </div>
+
+        <div id="security-providers-section" class="d-none">
+          <h6 class="text-uppercase section-title mb-2">Linked accounts</h6>
+          <ul class="list-group list-group-flush mb-4" id="security-provider-list"></ul>
+        </div>
+
+        <h6 class="text-uppercase section-title mb-2">Other devices</h6>
+        <div class="d-flex justify-content-between align-items-center">
+          <span class="small text-body-secondary">Sign out everywhere except this browser.</span>
+          <button type="button" class="btn btn-sm btn-outline-secondary" id="security-signout-others">Sign out others</button>
+        </div>
+        <div class="alert alert-danger small mt-3 mb-0 d-none" id="security-error" role="alert"></div>
+      </div>
+    </div>
   </div>
 </div>
 

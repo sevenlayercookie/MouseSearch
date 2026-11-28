@@ -54,10 +54,19 @@ CONFIG_DEFAULTS: dict[str, Any] = {
     "AUTH_DEFAULT_DOWNLOAD_POLICY": POLICY_APPROVAL,
     "AUTH_TRUSTED_ORIGINS": "",
     "AUTH_WEBHOOK_TOKEN": "",
+    # The address people use to reach MouseSearch, e.g. https://books.example.com.
+    # Blank = work it out from each request. Passkeys and OAuth redirects use it.
+    "AUTH_PUBLIC_URL": "",
+    "AUTH_PASSKEYS_ENABLED": True,
+    # Sign-in providers (Google, Apple, any OpenID Connect or OAuth 2 server); see accounts/oauth.py.
+    "AUTH_OAUTH_PROVIDERS": [],
 }
 
 # Endpoint -> capability. Anything missing here requires CAP_ADMIN.
 PUBLIC = "public"
+# Public, and exempt from the same-origin check: an identity provider posts
+# here from its own site (Apple's form_post). The one-time OAuth state guards it.
+PUBLIC_CALLBACK = "public_callback"
 WEBHOOK = "webhook"  # administrator session, or the webhook token
 ENDPOINT_CAPABILITIES: dict[str, str] = {
     "static": PUBLIC,
@@ -66,6 +75,12 @@ ENDPOINT_CAPABILITIES: dict[str, str] = {
     "accounts.setup_submit": PUBLIC,
     "accounts.logout": PUBLIC,
     "accounts.me": PUBLIC,
+    "accounts.signin_link": PUBLIC,
+    "passkeys.login_options": PUBLIC,
+    "passkeys.login_verify": PUBLIC,
+    "oauth.start": PUBLIC,
+    "oauth.finish": PUBLIC,
+    "oauth.callback": PUBLIC_CALLBACK,
     # Signed-in pages and read-only data.
     "index": CAP_BROWSE,
     "events": CAP_BROWSE,
@@ -94,6 +109,11 @@ ENDPOINT_CAPABILITIES: dict[str, str] = {
     "accounts.change_password": CAP_BROWSE,
     "accounts.my_sessions": CAP_BROWSE,
     "accounts.revoke_my_sessions": CAP_BROWSE,
+    "accounts.my_sign_in_methods": CAP_BROWSE,
+    "passkeys.register_options": CAP_BROWSE,
+    "passkeys.register_verify": CAP_BROWSE,
+    "passkeys.delete_passkey": CAP_BROWSE,
+    "oauth.unlink": CAP_BROWSE,
     # Downloads: the route applies the account's download policy itself.
     "client_add_torrent": CAP_REQUEST,
     # Book requests: each route checks ownership / admin itself.
@@ -191,6 +211,41 @@ def trusted_proxy_networks():
     except ValueError:
         current_app.logger.error("AUTH_PROXY_TRUSTED_NETWORKS is invalid; ignoring proxy headers.")
         return []
+
+
+def enabled_oauth_provider_ids() -> set[str]:
+    from . import oauth  # imported here: oauth builds on this module
+    return {provider["id"] for provider in oauth.configured_providers() if provider["enabled"]}
+
+
+def sign_in_methods_for(user_id) -> list[str]:
+    """How this user can sign in right now (see ``store.sign_in_methods``)."""
+    return store.sign_in_methods(
+        user_id, proxy_enabled=proxy_enabled(), oauth_providers=enabled_oauth_provider_ids()
+    )
+
+
+def passkeys_enabled() -> bool:
+    return auth_enabled() and _bool(_config("AUTH_PASSKEYS_ENABLED"), True)
+
+
+def public_base_url() -> str:
+    """Where people reach MouseSearch, without a trailing slash (includes any subpath)."""
+    configured = str(_config("AUTH_PUBLIC_URL") or "").strip().rstrip("/")
+    if configured:
+        return configured
+    scheme = "https" if _request_is_https() else "http"
+    host = request.headers.get("X-Forwarded-Host", "").split(",")[0].strip() or request.host
+    return f"{scheme}://{host}{request.root_path}".rstrip("/")
+
+
+def public_origin() -> str:
+    parsed = urlparse(public_base_url())
+    return f"{parsed.scheme}://{parsed.netloc}"
+
+
+def webauthn_rp_id() -> str:
+    return (urlparse(public_base_url()).hostname or "").lower()
 
 
 def ensure_webhook_token(config: dict) -> str:
@@ -362,6 +417,7 @@ def client_account_payload(account: dict | None) -> dict | None:
         "can_logout": method == "session",
         "proxy_logout_url": str(_config("AUTH_PROXY_LOGOUT_URL") or "") if method == "proxy" else "",
         "can_change_password": method == "session" or bool(account.get("has_password")),
+        "has_password": bool(account.get("has_password")),
         "hardcover_linked": bool(account.get("hardcover_token")),
         "hardcover_username": account.get("hardcover_username") or "",
     }
@@ -505,6 +561,8 @@ async def gate():
         return None
     endpoint = request.endpoint or ""
     required = ENDPOINT_CAPABILITIES.get(endpoint, CAP_ADMIN)
+    if required == PUBLIC_CALLBACK:
+        return None
     if endpoint.startswith("static") or required == PUBLIC:
         if request.method not in SAFE_METHODS and not origin_is_trusted():
             return _deny(403, _origin_message())

@@ -167,9 +167,9 @@
           <li><button class="dropdown-item" type="button" data-bs-toggle="modal" data-bs-target="#accountHardcoverModal">
             <img src="{{ url_for('static', filename='icons/hardcover.png') }}" alt="" class="settings-menu-icon me-2">Hardcover account</button></li>
           {% endif %}
-          {% if CURRENT_ACCOUNT.can_change_password %}
-          <li><button class="dropdown-item" type="button" data-bs-toggle="modal" data-bs-target="#accountPasswordModal">
-            <i class="bi bi-key me-2"></i>Change password</button></li>
+          {% if CURRENT_ACCOUNT.auth_method != 'proxy' or CURRENT_ACCOUNT.can_change_password %}
+          <li><button class="dropdown-item" type="button" data-bs-toggle="modal" data-bs-target="#accountSecurityModal">
+            <i class="bi bi-shield-lock me-2"></i>Sign-in &amp; security</button></li>
           {% endif %}
           {% if CURRENT_ACCOUNT.can_logout %}
           <li><hr class="dropdown-divider"></li>
@@ -586,6 +586,7 @@
   </script>
   <script src="{{ url_for('static', filename='js/main.js', v=STATIC_ASSET_VERSION) }}"></script>
   {% if WATCHES_ENABLED and IS_ADMIN %}<script src="{{ url_for('static', filename='js/watches.js', v=STATIC_ASSET_VERSION) }}"></script>{% endif %}
+  <script src="{{ url_for('static', filename='js/passkeys.js', v=STATIC_ASSET_VERSION) }}"></script>
   <script src="{{ url_for('static', filename='js/accounts.js', v=STATIC_ASSET_VERSION) }}"></script>
 
 

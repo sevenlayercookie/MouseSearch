@@ -607,6 +607,36 @@ MAM download links work without signing in to MAM, so search results only includ
 
 Users who can't download a torrent directly see **Request** instead of **Download**. Requests (with an optional note) appear under **Book requests** for administrators, with a badge for pending ones. Click a request's title to open the book's details. **Approve** sends the torrent to the client through the normal download path, and **Approve with wedge** spends a freeleech wedge on it. Requesters are notified live when their request is approved or declined, and **My requests** shows the download's progress. Downloads record who requested and approved them in `database.json`.
 
+### Passkeys
+
+Anyone can add a passkey from **Sign-in & security** in the account menu, then sign in with their fingerprint, face or device PIN. The sign-in page also offers saved passkeys straight from the username field. Passkeys are on by default once sign-in is on (**Settings → Users → Allow passkeys**).
+
+Browsers only allow passkeys over **HTTPS** (or on `localhost`), and a passkey belongs to the address it was created on. If people reach MouseSearch at more than one address, set **MouseSearch address** in **Settings → Users** (`AUTH_PUBLIC_URL`, e.g. `https://books.example.com`) and always use that one.
+
+### Sign in with Google, Apple, Microsoft, Facebook, GitHub, …
+
+Under **Settings → Users → Sign-in providers**, add as many providers as you like. Each one shows the **redirect URI** to register with the provider.
+
+| Type | What you need |
+| --- | --- |
+| Google | An OAuth client ID ("Web application") from Google Cloud Console → APIs & Services → Credentials |
+| Microsoft | An app registration in Microsoft Entra ID with a Web redirect URI and a client secret; pick the tenant (`common` for any account) |
+| Apple | An Apple Developer account: a Services ID (the client ID), a Sign in with Apple key (`.p8`), its Key ID and your Team ID. MouseSearch signs Apple's short-lived client secret with that key for you. Apple only redirects to HTTPS addresses on a real domain. |
+| Facebook | An app at developers.facebook.com with Facebook Login and the redirect URI under *Valid OAuth Redirect URIs* |
+| GitHub | An OAuth App under Settings → Developer settings |
+| OpenID Connect | Any provider with OpenID Connect discovery (Authentik, Keycloak, Authelia, GitLab, Zitadel, …): its issuer URL, client ID and secret |
+| OAuth 2 | Anything else: authorization, token and user-info URLs, and which user-info fields hold the id, email and name |
+
+People link a provider to their account from **Sign-in & security**, after which it signs them in. By default nobody gets a new account just by signing in with Google: an administrator can turn on **Create accounts for new people automatically** per provider, and it then only applies to *verified* email addresses on that provider's allowlist (exact addresses, `@yourdomain.com`, or `*` for anyone). New accounts are users with the default download setting.
+
+OpenID Connect ID tokens are verified (signature, issuer, audience, expiry and nonce) and PKCE is used wherever the provider supports it. A sign-in can only finish in the browser that started it.
+
+### Sign-in links
+
+In the user editor, **Create sign-in link** makes a link that signs that person in once, within 3 days. Use it to onboard someone without a password (they then add a passkey or link Google from **Sign-in & security**) or to let someone back in who lost their password. Users can be created without a password for this.
+
+Nobody can remove their last way to sign in.
+
 ### Hardcover accounts
 
 Everyone can link their own Hardcover account from the account menu (**Hardcover account**) with their API token from [hardcover.app/account/api](https://hardcover.app/account/api). Their reading statuses then show on search results, and status changes go to their own library.
@@ -647,9 +677,9 @@ python -m accounts disable-auth             # turn sign-in off, then restart Mou
 - Passwords are hashed with scrypt; sign-in sessions are stored server-side and can be signed out per user. Changing a password or disabling an account signs it out everywhere.
 - Repeated failed sign-ins are throttled per address and per username.
 - The session cookie is `HttpOnly` and `SameSite=Lax` (and `Secure` over HTTPS), and state-changing requests must come from MouseSearch's own address. Behind a proxy that rewrites the `Host` header, forward `X-Forwarded-Host` or list your address under **Extra trusted addresses** (`AUTH_TRUSTED_ORIGINS`).
-- Accounts live in `DATA_PATH/users.db`.
+- Accounts, passkeys and linked sign-ins live in `DATA_PATH/users.db`; sign-in provider settings (including their client secrets) are in `config.json`.
 
-Sign-in settings can also be set as environment variables (values saved from the UI take precedence): `AUTH_ENABLED`, `AUTH_SESSION_DAYS` (default `30`), `AUTH_DEFAULT_DOWNLOAD_POLICY` (`unrestricted`, `freeleech` or `approval`; default `approval`), `AUTH_PROXY_ENABLED`, `AUTH_PROXY_HEADER`, `AUTH_PROXY_TRUSTED_NETWORKS`, `AUTH_PROXY_AUTO_CREATE`, `AUTH_PROXY_LOGOUT_URL`, `AUTH_TRUSTED_ORIGINS`.
+Sign-in settings can also be set as environment variables (values saved from the UI take precedence): `AUTH_ENABLED`, `AUTH_PUBLIC_URL`, `AUTH_PASSKEYS_ENABLED` (default `true`), `AUTH_SESSION_DAYS` (default `30`), `AUTH_DEFAULT_DOWNLOAD_POLICY` (`unrestricted`, `freeleech` or `approval`; default `approval`), `AUTH_PROXY_ENABLED`, `AUTH_PROXY_HEADER`, `AUTH_PROXY_TRUSTED_NETWORKS`, `AUTH_PROXY_AUTO_CREATE`, `AUTH_PROXY_LOGOUT_URL`, `AUTH_TRUSTED_ORIGINS`.
 
 ---
 

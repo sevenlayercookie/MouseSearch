@@ -136,6 +136,26 @@ def _get_conn() -> sqlite3.Connection:
             );
             CREATE INDEX IF NOT EXISTS idx_requests_status ON book_requests(status, created_at DESC);
             CREATE INDEX IF NOT EXISTS idx_requests_user ON book_requests(user_id, created_at DESC);
+            CREATE TABLE IF NOT EXISTS passkeys (
+                credential_id TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                public_key BLOB NOT NULL,
+                sign_count INTEGER NOT NULL DEFAULT 0,
+                transports TEXT NOT NULL DEFAULT '[]',
+                name TEXT NOT NULL DEFAULT '',
+                backed_up INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                last_used_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_passkeys_user ON passkeys(user_id);
+            CREATE TABLE IF NOT EXISTS signin_links (
+                token_hash TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                created_by TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                used_at TEXT
+            );
             """
         )
         _migrate(conn)
@@ -145,17 +165,26 @@ def _get_conn() -> sqlite3.Connection:
 
 
 # Columns added after the first release; ``_migrate`` adds them to older databases.
-ADDED_USER_COLUMNS = {
-    "hardcover_token": "TEXT",
-    "hardcover_username": "TEXT NOT NULL DEFAULT ''",
+ADDED_COLUMNS = {
+    "users": {
+        "hardcover_token": "TEXT",
+        "hardcover_username": "TEXT NOT NULL DEFAULT ''",
+        # Random WebAuthn user handle (base64url); never the numeric id.
+        "webauthn_handle": "TEXT",
+    },
+    "user_identities": {
+        # What to show for a linked sign-in, e.g. the provider's email address.
+        "label": "TEXT NOT NULL DEFAULT ''",
+    },
 }
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
-    existing = {row[1] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
-    for column, definition in ADDED_USER_COLUMNS.items():
-        if column not in existing:
-            conn.execute(f"ALTER TABLE users ADD COLUMN {column} {definition}")
+    for table, columns in ADDED_COLUMNS.items():
+        existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        for column, definition in columns.items():
+            if column not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
 
 # --------------------------------------------------------------------------- helpers
@@ -230,6 +259,7 @@ def public_user(user: dict | None) -> dict | None:
         "has_password": bool(user.get("has_password")),
         "created_at": user.get("created_at"),
         "last_login_at": user.get("last_login_at"),
+        "passkey_count": user.get("passkey_count", 0),
         "hardcover_linked": bool(user.get("hardcover_token")),
         "hardcover_username": user.get("hardcover_username") or "",
     }
@@ -255,22 +285,27 @@ def list_users() -> list[dict]:
     with _lock:
         rows = _get_conn().execute("SELECT * FROM users ORDER BY username COLLATE NOCASE").fetchall()
         identities = _get_conn().execute(
-            "SELECT user_id, provider, subject, last_used_at FROM user_identities ORDER BY provider, subject"
+            "SELECT user_id, provider, subject, label, last_used_at FROM user_identities ORDER BY provider, subject"
         ).fetchall()
+        passkey_counts = dict(_get_conn().execute(
+            "SELECT user_id, COUNT(*) FROM passkeys GROUP BY user_id"
+        ).fetchall())
         session_counts = dict(_get_conn().execute(
             "SELECT user_id, COUNT(*) FROM sessions WHERE expires_at > ? GROUP BY user_id",
             (utc_now_iso(),),
         ).fetchall())
     by_user: dict[int, list[dict]] = {}
     for row in identities:
-        by_user.setdefault(row["user_id"], []).append(
-            {"provider": row["provider"], "subject": row["subject"], "last_used_at": row["last_used_at"]}
-        )
+        by_user.setdefault(row["user_id"], []).append({
+            "provider": row["provider"], "subject": row["subject"], "label": row["label"],
+            "last_used_at": row["last_used_at"],
+        })
     users = []
     for row in rows:
         user = _user_from_row(row)
         user["identities"] = by_user.get(user["id"], [])
         user["active_sessions"] = int(session_counts.get(user["id"], 0))
+        user["passkey_count"] = int(passkey_counts.get(user["id"], 0))
         users.append(user)
     return users
 
@@ -471,7 +506,7 @@ def find_identity_user(provider: str, subject: str) -> dict | None:
         return get_user(row["user_id"])
 
 
-def link_identity(user_id, provider: str, subject: str) -> None:
+def link_identity(user_id, provider: str, subject: str, label: str = "") -> None:
     subject = str(subject or "").strip()
     if not subject:
         raise AccountError("An identity needs a subject.")
@@ -485,9 +520,15 @@ def link_identity(user_id, provider: str, subject: str) -> None:
             raise AccountError(f"'{subject}' is already linked to another user.")
         if existing is None:
             conn.execute(
-                "INSERT INTO user_identities (provider, subject, user_id, created_at, last_used_at) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (provider, subject, int(user_id), utc_now_iso(), utc_now_iso()),
+                "INSERT INTO user_identities (provider, subject, user_id, created_at, last_used_at, label) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (provider, subject, int(user_id), utc_now_iso(), utc_now_iso(), str(label or "")[:255]),
+            )
+            conn.commit()
+        elif label:
+            conn.execute(
+                "UPDATE user_identities SET label = ? WHERE provider = ? AND subject = ? COLLATE NOCASE",
+                (str(label)[:255], provider, subject),
             )
             conn.commit()
 
@@ -495,7 +536,8 @@ def link_identity(user_id, provider: str, subject: str) -> None:
 def list_identities_for(user_id) -> list[dict]:
     with _lock:
         rows = _get_conn().execute(
-            "SELECT provider, subject, last_used_at FROM user_identities WHERE user_id = ?", (int(user_id),)
+            "SELECT provider, subject, label, last_used_at FROM user_identities WHERE user_id = ? "
+            "ORDER BY provider, subject", (int(user_id),)
         ).fetchall()
     return [dict(row) for row in rows]
 
@@ -509,6 +551,165 @@ def unlink_identity(user_id, provider: str, subject: str) -> bool:
         )
         conn.commit()
         return cursor.rowcount > 0
+
+
+# --------------------------------------------------------------------------- sign-in methods
+def sign_in_methods(user_id, *, proxy_enabled: bool = False, oauth_providers: set[str] | None = None) -> list[str]:
+    """Ways ``user_id`` can currently sign in, e.g. ``["password", "passkey:2", "oauth:google"]``.
+
+    Proxy identities only count while proxy sign-in is on, and OAuth links
+    only for providers in ``oauth_providers`` (the enabled ones).
+    """
+    user = get_user(user_id)
+    if user is None:
+        return []
+    methods = ["password"] if user["has_password"] else []
+    passkeys = count_passkeys(user_id)
+    if passkeys:
+        methods.append(f"passkey:{passkeys}")
+    for identity in list_identities_for(user_id):
+        provider = identity["provider"]
+        if provider == "proxy" and proxy_enabled:
+            methods.append("proxy")
+        elif provider.startswith("oauth:") and oauth_providers is not None and provider[6:] in oauth_providers:
+            methods.append(provider)
+    return methods
+
+
+# --------------------------------------------------------------------------- passkeys
+def webauthn_handle(user_id) -> bytes:
+    """The user's WebAuthn user handle, created on first use."""
+    import base64
+    with _lock:
+        conn = _get_conn()
+        row = conn.execute("SELECT webauthn_handle FROM users WHERE id = ?", (int(user_id),)).fetchone()
+        if row is None:
+            raise AccountError("User not found.")
+        handle = row["webauthn_handle"]
+        if not handle:
+            handle = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
+            conn.execute("UPDATE users SET webauthn_handle = ? WHERE id = ?", (handle, int(user_id)))
+            conn.commit()
+    return base64.urlsafe_b64decode(handle + "=" * (-len(handle) % 4))
+
+
+def user_by_webauthn_handle(handle: bytes) -> dict | None:
+    import base64
+    encoded = base64.urlsafe_b64encode(bytes(handle)).decode().rstrip("=")
+    with _lock:
+        row = _get_conn().execute("SELECT id FROM users WHERE webauthn_handle = ?", (encoded,)).fetchone()
+    return get_user(row["id"]) if row else None
+
+
+def _passkey_from_row(row) -> dict:
+    item = dict(row)
+    item["backed_up"] = bool(item["backed_up"])
+    try:
+        item["transports"] = json.loads(item.get("transports") or "[]")
+    except (TypeError, ValueError):
+        item["transports"] = []
+    return item
+
+
+def add_passkey(user_id, *, credential_id: str, public_key: bytes, sign_count: int, transports=None,
+                name: str = "", backed_up: bool = False) -> dict:
+    with _lock:
+        conn = _get_conn()
+        if conn.execute("SELECT 1 FROM passkeys WHERE credential_id = ?", (credential_id,)).fetchone():
+            raise AccountError("That passkey is already registered.")
+        conn.execute(
+            "INSERT INTO passkeys (credential_id, user_id, public_key, sign_count, transports, name, backed_up, "
+            "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (credential_id, int(user_id), bytes(public_key), int(sign_count), json.dumps(list(transports or [])),
+             str(name or "").strip()[:80] or "Passkey", 1 if backed_up else 0, utc_now_iso()),
+        )
+        conn.commit()
+        return get_passkey(credential_id)
+
+
+def get_passkey(credential_id: str) -> dict | None:
+    with _lock:
+        row = _get_conn().execute("SELECT * FROM passkeys WHERE credential_id = ?", (str(credential_id),)).fetchone()
+    return _passkey_from_row(row) if row else None
+
+
+def list_passkeys(user_id) -> list[dict]:
+    with _lock:
+        rows = _get_conn().execute(
+            "SELECT * FROM passkeys WHERE user_id = ? ORDER BY created_at", (int(user_id),)
+        ).fetchall()
+    return [_passkey_from_row(row) for row in rows]
+
+
+def count_passkeys(user_id) -> int:
+    with _lock:
+        return int(_get_conn().execute("SELECT COUNT(*) FROM passkeys WHERE user_id = ?", (int(user_id),)).fetchone()[0])
+
+
+def record_passkey_use(credential_id: str, sign_count: int) -> None:
+    with _lock:
+        conn = _get_conn()
+        conn.execute(
+            "UPDATE passkeys SET sign_count = ?, last_used_at = ? WHERE credential_id = ?",
+            (int(sign_count), utc_now_iso(), str(credential_id)),
+        )
+        conn.commit()
+
+
+def delete_passkey(user_id, credential_id: str) -> bool:
+    with _lock:
+        conn = _get_conn()
+        cursor = conn.execute(
+            "DELETE FROM passkeys WHERE user_id = ? AND credential_id = ?", (int(user_id), str(credential_id))
+        )
+        conn.commit()
+        return cursor.rowcount > 0
+
+
+def delete_all_passkeys(user_id) -> int:
+    with _lock:
+        conn = _get_conn()
+        cursor = conn.execute("DELETE FROM passkeys WHERE user_id = ?", (int(user_id),))
+        conn.commit()
+        return cursor.rowcount
+
+
+# --------------------------------------------------------------------------- one-time sign-in links
+def create_signin_link(user_id, *, lifetime: timedelta, created_by: str = "") -> str:
+    """A single-use token that signs ``user_id`` in once (for setup or recovery)."""
+    if get_user(user_id) is None:
+        raise AccountError("User not found.")
+    token = secrets.token_urlsafe(32)
+    now = utc_now()
+    with _lock:
+        conn = _get_conn()
+        conn.execute("DELETE FROM signin_links WHERE expires_at <= ? OR used_at IS NOT NULL", (now.isoformat(),))
+        conn.execute(
+            "INSERT INTO signin_links (token_hash, user_id, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?)",
+            (_token_hash(token), int(user_id), str(created_by)[:64], now.isoformat(), (now + lifetime).isoformat()),
+        )
+        conn.commit()
+    return token
+
+
+def redeem_signin_link(token: str) -> dict | None:
+    """Use up a sign-in link; returns its enabled user, or ``None`` if invalid, used or expired."""
+    if not token:
+        return None
+    now = utc_now_iso()
+    with _lock:
+        conn = _get_conn()
+        cursor = conn.execute(
+            "UPDATE signin_links SET used_at = ? WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?",
+            (now, _token_hash(token), now),
+        )
+        if cursor.rowcount == 0:
+            conn.commit()
+            return None
+        row = conn.execute("SELECT user_id FROM signin_links WHERE token_hash = ?", (_token_hash(token),)).fetchone()
+        conn.commit()
+    user = get_user(row["user_id"]) if row else None
+    return user if user and user["enabled"] else None
 
 
 # --------------------------------------------------------------------------- sessions

@@ -1694,6 +1694,21 @@ input:disabled, select:disabled {
     margin: 8vh auto 2rem;
 }
 
+.login-divider {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    color: var(--bs-secondary-color);
+    font-size: 0.875rem;
+}
+
+.login-divider::before,
+.login-divider::after {
+    content: "";
+    flex: 1;
+    border-top: 1px solid var(--bs-border-color);
+}
+
 .account-menu-button {
     max-width: 12rem;
 }
@@ -1709,14 +1724,20 @@ input:disabled, select:disabled {
 
 /* The user editor opens from the settings panel (z-index 1070); the request
    form can open from the fullscreen book details modal. */
-#userEditModal {
+#userEditModal,
+#oauthProviderModal {
     z-index: 1080;
 }
 
 #requestBookModal,
-#accountPasswordModal,
-#accountHardcoverModal {
+#accountHardcoverModal,
+#accountSecurityModal {
     z-index: 1060;
+}
+
+/* Opened from the Sign-in & security dialog, so it stacks above it. */
+#accountPasswordModal {
+    z-index: 1065;
 }
 
 /* On phones the navbar is click-through until scrolled; the account menu opts

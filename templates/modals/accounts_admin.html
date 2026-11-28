@@ -48,6 +48,24 @@
         </div>
         <div id="user-edit-identities" class="small mb-2"></div>
 
+        <div class="border rounded p-2 mb-3 d-none" id="user-edit-signin-section">
+          <div class="small fw-semibold mb-1">Sign-in</div>
+          <div class="small mb-2" id="user-edit-signin-summary"></div>
+          <div class="d-flex flex-wrap gap-2">
+            <button type="button" class="btn btn-outline-primary btn-sm" id="user-edit-signin-link">
+              <i class="bi bi-link-45deg me-1"></i>Create sign-in link
+            </button>
+            <button type="button" class="btn btn-outline-danger btn-sm d-none" id="user-edit-passkeys-remove">Remove passkeys</button>
+          </div>
+          <div class="input-group input-group-sm mt-2 d-none" id="user-edit-signin-link-box">
+            <input type="text" class="form-control font-monospace" id="user-edit-signin-link-url" readonly>
+            <button type="button" class="btn btn-outline-secondary" id="user-edit-signin-link-copy" title="Copy"><i class="bi bi-clipboard"></i></button>
+          </div>
+          <div class="form-text" id="user-edit-signin-link-help">
+            A link that signs them in once (for 3 days), so they can add a passkey, link an account or set a password.
+          </div>
+        </div>
+
         {% if HARDCOVER_ENRICHMENT_ENABLED %}
         <div class="border rounded p-2 mb-3" id="user-edit-hardcover-section">
           <div class="small mb-2 d-flex align-items-center">
@@ -81,6 +99,193 @@
           </button>
         </div>
         <button type="submit" class="btn btn-primary" id="user-edit-save">Save</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div class="modal fade" id="oauthProviderModal" tabindex="-1" aria-labelledby="oauthProviderModalLabel" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-lg">
+    <form class="modal-content" id="oauth-provider-form" autocomplete="off" novalidate>
+      <div class="modal-header">
+        <h5 class="modal-title" id="oauthProviderModalLabel">Sign-in provider</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="oauth-original-id">
+        <div class="row g-2 mb-2">
+          <div class="col-sm-4">
+            <div class="form-floating">
+              <select class="form-select" id="oauth-preset">
+                <option value="google">Google</option>
+                <option value="apple">Apple</option>
+                <option value="microsoft">Microsoft</option>
+                <option value="facebook">Facebook</option>
+                <option value="github">GitHub</option>
+                <option value="oidc">OpenID Connect (any)</option>
+                <option value="oauth2">OAuth 2 (any)</option>
+              </select>
+              <label for="oauth-preset">Type</label>
+            </div>
+          </div>
+          <div class="col-sm-4">
+            <div class="form-floating">
+              <input type="text" class="form-control" id="oauth-name" placeholder="Name" maxlength="60">
+              <label for="oauth-name">Button label</label>
+            </div>
+          </div>
+          <div class="col-sm-4">
+            <div class="form-floating">
+              <input type="text" class="form-control" id="oauth-id" placeholder="id" maxlength="32" autocapitalize="none">
+              <label for="oauth-id">Id (permanent)</label>
+            </div>
+          </div>
+        </div>
+
+        <div class="alert alert-secondary small py-2" id="oauth-redirect-box">
+          Register this redirect URI with the provider:<br>
+          <code id="oauth-redirect-uri"></code>
+        </div>
+        <div class="small text-body-secondary mb-2" id="oauth-preset-help"></div>
+
+        <div class="row g-2 mb-2">
+          <div class="col-sm-6">
+            <div class="form-floating">
+              <input type="text" class="form-control font-monospace" id="oauth-client-id" placeholder="Client ID">
+              <label for="oauth-client-id" id="oauth-client-id-label">Client ID</label>
+            </div>
+          </div>
+          <div class="col-sm-6" data-oauth-hide="apple">
+            <div class="form-floating">
+              <input type="password" class="form-control font-monospace" id="oauth-client-secret" placeholder="Client secret">
+              <label for="oauth-client-secret">Client secret</label>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-floating mb-2" data-oauth-show="oidc">
+          <input type="url" class="form-control" id="oauth-issuer" placeholder="https://auth.example.com/application/o/mousesearch">
+          <label for="oauth-issuer">Issuer URL (where /.well-known/openid-configuration lives)</label>
+        </div>
+        <div class="form-floating mb-2" data-oauth-show="microsoft">
+          <input type="text" class="form-control" id="oauth-tenant" placeholder="common">
+          <label for="oauth-tenant">Tenant (common, organizations, consumers or your tenant ID)</label>
+        </div>
+
+        <div data-oauth-show="apple">
+          <div class="row g-2 mb-2">
+            <div class="col-sm-6">
+              <div class="form-floating">
+                <input type="text" class="form-control font-monospace" id="oauth-apple-team" placeholder="Team ID">
+                <label for="oauth-apple-team">Team ID</label>
+              </div>
+            </div>
+            <div class="col-sm-6">
+              <div class="form-floating">
+                <input type="text" class="form-control font-monospace" id="oauth-apple-key-id" placeholder="Key ID">
+                <label for="oauth-apple-key-id">Key ID</label>
+              </div>
+            </div>
+          </div>
+          <div class="form-floating mb-2">
+            <textarea class="form-control font-monospace small" id="oauth-apple-key" placeholder="-----BEGIN PRIVATE KEY-----" style="height: 7rem"></textarea>
+            <label for="oauth-apple-key">Private key (.p8 contents)</label>
+          </div>
+        </div>
+
+        <div data-oauth-show="oauth2">
+          <div class="form-floating mb-2">
+            <input type="url" class="form-control" id="oauth-authorize-url" placeholder="https://">
+            <label for="oauth-authorize-url">Authorization URL</label>
+          </div>
+          <div class="form-floating mb-2">
+            <input type="url" class="form-control" id="oauth-token-url" placeholder="https://">
+            <label for="oauth-token-url">Token URL</label>
+          </div>
+          <div class="form-floating mb-2">
+            <input type="url" class="form-control" id="oauth-userinfo-url" placeholder="https://">
+            <label for="oauth-userinfo-url">User info URL</label>
+          </div>
+          <div class="row g-2 mb-2">
+            <div class="col-6 col-md-3"><div class="form-floating">
+              <input type="text" class="form-control" id="oauth-subject-field" placeholder="id"><label for="oauth-subject-field">Id field</label>
+            </div></div>
+            <div class="col-6 col-md-3"><div class="form-floating">
+              <input type="text" class="form-control" id="oauth-email-field" placeholder="email"><label for="oauth-email-field">Email field</label>
+            </div></div>
+            <div class="col-6 col-md-3"><div class="form-floating">
+              <input type="text" class="form-control" id="oauth-name-field" placeholder="name"><label for="oauth-name-field">Name field</label>
+            </div></div>
+            <div class="col-6 col-md-3"><div class="form-floating">
+              <input type="text" class="form-control" id="oauth-username-field" placeholder="login"><label for="oauth-username-field">Username field</label>
+            </div></div>
+          </div>
+          <div class="row g-2 mb-2 align-items-center">
+            <div class="col-md-6"><div class="form-floating">
+              <input type="text" class="form-control" id="oauth-email-verified-field" placeholder="email_verified">
+              <label for="oauth-email-verified-field">"Email verified" field (optional)</label>
+            </div></div>
+            <div class="col-md-6">
+              <div class="form-check">
+                <input class="form-check-input" type="checkbox" id="oauth-trust-email">
+                <label class="form-check-label small" for="oauth-trust-email">This provider only returns verified emails</label>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div data-oauth-show="oidc oauth2">
+          <div class="row g-2 mb-2 align-items-center">
+            <div class="col-md-5"><div class="form-floating">
+              <input type="text" class="form-control" id="oauth-scopes" placeholder="openid email profile">
+              <label for="oauth-scopes">Scopes</label>
+            </div></div>
+            <div class="col-md-3"><div class="form-floating">
+              <select class="form-select" id="oauth-token-auth">
+                <option value="post">In the request body</option>
+                <option value="basic">HTTP Basic</option>
+              </select>
+              <label for="oauth-token-auth">Send secret</label>
+            </div></div>
+            <div class="col-md-2"><div class="form-floating">
+              <input type="text" class="form-control" id="oauth-icon" placeholder="box-arrow-in-right">
+              <label for="oauth-icon">Icon</label>
+            </div></div>
+            <div class="col-md-2">
+              <div class="form-check">
+                <input class="form-check-input" type="checkbox" id="oauth-pkce">
+                <label class="form-check-label small" for="oauth-pkce">PKCE</label>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <hr>
+        <div class="form-check form-switch mb-2">
+          <input class="form-check-input" type="checkbox" role="switch" id="oauth-enabled" checked>
+          <label class="form-check-label" for="oauth-enabled">Show on the sign-in page</label>
+        </div>
+        <div class="form-check form-switch mb-1">
+          <input class="form-check-input" type="checkbox" role="switch" id="oauth-auto-create">
+          <label class="form-check-label" for="oauth-auto-create">Create accounts for new people automatically</label>
+        </div>
+        <div class="form-floating mb-1">
+          <input type="text" class="form-control" id="oauth-allowed-emails" placeholder="mum@example.com, @family.example">
+          <label for="oauth-allowed-emails">…only for these verified emails (addresses, @domain, or *)</label>
+        </div>
+        <div class="form-text mb-2">
+          New accounts are users with the "New users can" download setting. Without automatic accounts, people link
+          this provider while signed in.
+        </div>
+        <div class="alert alert-danger small mb-0 d-none" id="oauth-error" role="alert"></div>
+        <div class="alert alert-success small mb-0 d-none" id="oauth-test-result" role="status"></div>
+      </div>
+      <div class="modal-footer justify-content-between">
+        <div class="d-flex gap-2">
+          <button type="button" class="btn btn-outline-danger btn-sm d-none" id="oauth-delete">Remove</button>
+          <button type="button" class="btn btn-outline-secondary btn-sm d-none" id="oauth-test">Test</button>
+        </div>
+        <button type="submit" class="btn btn-primary" id="oauth-save">Save</button>
       </div>
     </form>
   </div>
