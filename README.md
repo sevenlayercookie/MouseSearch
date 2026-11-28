@@ -613,7 +613,7 @@ Guests search MyAnonaMouse through your account, so only turn this on for a priv
 
 ### Book requests
 
-Users who can't download a torrent directly see **Request** instead of **Download**. Requests (with an optional note) appear under **Book requests** for administrators, with a badge for pending ones. Click a request's title to open the book's details. Pick the torrent-client category to download it to (it starts at the default for that type of book), then **Approve** sends the torrent to the client through the normal download path, and **Approve with wedge** spends a freeleech wedge on it. Requesters are notified live when their request is approved or declined, and **My requests** shows the download's progress. Downloads record who requested and approved them in `database.json`.
+Users who can't download a torrent directly see **Request** instead of **Download**. Requests (with an optional note) appear under **Book requests** for administrators, with a badge for pending ones, and can be filtered by type (audiobooks, e-books, …). Click a request's title to open the book's details. Pick the torrent-client category to download it to (it starts at the default for that type of book), then **Approve** sends the torrent to the client through the normal download path, and **Approve with wedge** spends a freeleech wedge on it. Requesters are notified live when their request is approved or declined, and **My requests** shows the download's progress. Downloads record who requested and approved them in `database.json`.
 
 ### Passkeys
 

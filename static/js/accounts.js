@@ -461,7 +461,16 @@
     }
 
     let requestFilter = 'pending';
+    let requestTypeFilter = '';  // MAM main category, '' = every type
     let requestsCache = [];
+    let requestsTorrentInfo = {};
+    // MyAnonaMouse main categories.
+    const MEDIA_TYPES = {
+        13: { label: 'Audiobooks', one: 'Audiobook', icon: 'headphones' },
+        14: { label: 'E-books', one: 'E-book', icon: 'book' },
+        15: { label: 'Musicology', one: 'Musicology', icon: 'music-note-beamed' },
+        16: { label: 'Radio', one: 'Radio', icon: 'broadcast' },
+    };
     // Administrators pick the torrent-client category when approving.
     let clientCategories = null;  // null = not loaded yet; [] = none / unavailable
     const chosenCategories = {};  // request id -> category, kept across re-renders
@@ -503,15 +512,32 @@
         return `<span class="badge text-bg-info ms-1">Downloading ${pct}%</span>`;
     }
 
-    function renderRequests(items, torrentInfo = {}) {
+    function renderTypeFilter(items) {
+        const group = $('requests-type-filter');
+        if (!group) return;
+        const present = [...new Set(items.map((item) => String(item.main_cat || '')))].filter((cat) => MEDIA_TYPES[cat]).sort();
+        // Keep a chosen type visible even when nothing of it is left, so it can be cleared.
+        if (requestTypeFilter && !present.includes(requestTypeFilter)) present.push(requestTypeFilter);
+        group.classList.toggle('d-none', present.length < 2 && !requestTypeFilter);
+        const button = (cat, label, icon) => `
+            <button type="button" class="btn btn-outline-secondary${requestTypeFilter === cat ? ' active' : ''}" data-media-type="${cat}"
+              aria-pressed="${requestTypeFilter === cat}">${icon ? `<i class="bi bi-${icon} me-1"></i>` : ''}${label}</button>`;
+        group.innerHTML = button('', 'All types', '') + present.map((cat) => button(cat, MEDIA_TYPES[cat].label, MEDIA_TYPES[cat].icon)).join('');
+    }
+
+    function renderRequests(allItems, torrentInfo = {}) {
         const list = $('requests-list');
         const empty = $('requests-empty');
         if (!list) return;
+        renderTypeFilter(allItems);
+        const items = requestTypeFilter ? allItems.filter((item) => String(item.main_cat || '') === requestTypeFilter) : allItems;
         if (!items.length) {
             list.innerHTML = '';
-            empty.textContent = requestFilter === 'pending'
-                ? (isAdmin ? 'No requests are waiting for you.' : "You don't have any pending requests.")
-                : 'No requests yet.';
+            empty.textContent = requestTypeFilter && allItems.length
+                ? `No ${MEDIA_TYPES[requestTypeFilter]?.label.toLowerCase() || 'requests'} here.`
+                : requestFilter === 'pending'
+                    ? (isAdmin ? 'No requests are waiting for you.' : "You don't have any pending requests.")
+                    : 'No requests yet.';
             empty.classList.remove('d-none');
             return;
         }
@@ -520,6 +546,8 @@
             const [badgeClass, badgeText] = STATUS_BADGES[item.status] || ['text-bg-secondary', item.status];
             const who = isAdmin ? `<span class="fw-semibold">${escapeHtml(item.username)}</span> · ` : '';
             const free = item.is_free ? '<span class="badge text-bg-success-subtle text-success-emphasis ms-1">Freeleech</span>' : '';
+            const type = MEDIA_TYPES[item.main_cat];
+            const typeLabel = type ? `<span class="ms-1" title="${type.one}"><i class="bi bi-${type.icon}" aria-hidden="true"></i><span class="visually-hidden">${type.one}</span></span>` : '';
             const note = item.note ? `<div class="small mt-1"><i class="bi bi-chat-left-text me-1"></i>${escapeHtml(item.note)}</div>` : '';
             const decision = item.decision_note ? `<div class="small mt-1 text-body-secondary"><i class="bi bi-reply me-1"></i>${escapeHtml(item.decision_note)}</div>` : '';
             const progress = item.status === 'approved' && item.torrent_hash ? downloadBadge(torrentInfo[item.torrent_hash]) : '';
@@ -548,7 +576,7 @@
                        title="Show book details">${escapeHtml(item.title || `Torrent ${item.torrent_id}`)}<i class="bi bi-box-arrow-up-right small ms-1 opacity-50"></i></a>
                     <div class="text-nowrap"><span class="badge ${badgeClass}">${escapeHtml(badgeText)}</span>${progress}</div>
                   </div>
-                  <div class="small text-body-secondary">${escapeHtml(item.author)}${item.size ? ` · ${escapeHtml(item.size)}` : ''}${free}</div>
+                  <div class="small text-body-secondary">${escapeHtml(item.author)}${item.size ? ` · ${escapeHtml(item.size)}` : ''}${typeLabel}${free}</div>
                   <div class="small text-body-secondary">${who}requested ${escapeHtml(relativeTime(item.created_at))}${item.decided_at && item.status !== 'pending' ? ` · ${escapeHtml(item.status)} ${escapeHtml(relativeTime(item.decided_at))}` : ''}</div>
                   ${note}${decision}${actions}
                 </div>`;
@@ -579,6 +607,7 @@
                     torrentInfo = {};
                 }
             }
+            requestsTorrentInfo = torrentInfo;
             renderRequests(requestsCache, torrentInfo);
         } catch (error) {
             const list = $('requests-list');
@@ -644,6 +673,12 @@
             }
             const button = event.target.closest('[data-request-action]');
             if (button) handleRequestAction(button);
+        });
+        $('requests-type-filter')?.addEventListener('click', (event) => {
+            const choice = event.target.closest('[data-media-type]');
+            if (!choice) return;
+            requestTypeFilter = choice.dataset.mediaType;
+            renderRequests(requestsCache, requestsTorrentInfo);
         });
         $('requests-list')?.addEventListener('change', (event) => {
             const picker = event.target.closest('[data-request-category]');
