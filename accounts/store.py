@@ -138,9 +138,24 @@ def _get_conn() -> sqlite3.Connection:
             CREATE INDEX IF NOT EXISTS idx_requests_user ON book_requests(user_id, created_at DESC);
             """
         )
+        _migrate(conn)
         conn.commit()
         _conn = conn
         return conn
+
+
+# Columns added after the first release; ``_migrate`` adds them to older databases.
+ADDED_USER_COLUMNS = {
+    "hardcover_token": "TEXT",
+    "hardcover_username": "TEXT NOT NULL DEFAULT ''",
+}
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
+    for column, definition in ADDED_USER_COLUMNS.items():
+        if column not in existing:
+            conn.execute(f"ALTER TABLE users ADD COLUMN {column} {definition}")
 
 
 # --------------------------------------------------------------------------- helpers
@@ -398,6 +413,19 @@ def verify_credentials(username, password) -> dict | None:
     if not (user and stored_hash and valid and user["enabled"]):
         return None
     return user
+
+
+def set_hardcover_link(user_id, token: str | None, username: str = "") -> None:
+    """Link (or with ``token=None`` unlink) the user's own Hardcover account."""
+    with _lock:
+        conn = _get_conn()
+        cursor = conn.execute(
+            "UPDATE users SET hardcover_token = ?, hardcover_username = ?, updated_at = ? WHERE id = ?",
+            (token or None, str(username or "")[:120] if token else "", utc_now_iso(), int(user_id)),
+        )
+        if cursor.rowcount == 0:
+            raise AccountError("User not found.")
+        conn.commit()
 
 
 def record_login(user_id) -> None:

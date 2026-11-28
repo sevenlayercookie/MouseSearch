@@ -8274,19 +8274,33 @@ document.addEventListener("DOMContentLoaded", async function () {
         });
     }
 
-    // Helper to find the row and open the modal
+    // Helper to find the row and open the modal; returns whether it was found.
     function openDeepLink(id) {
-        const targetRow = document.querySelector(`.result-item[data-torrent-id="${id}"]`);
+        const targetRow = document.querySelector(`.result-item[data-torrent-id="${CSS.escape(String(id))}"]`);
         if (targetRow) {
             const rawJson = targetRow.dataset.json;
             if (rawJson) {
                 try {
                     const data = JSON.parse(rawJson);
                     openBookDetailsModal(data, targetRow);
+                    return true;
                 } catch (e) { console.error("Deep link parse error", e); }
             }
         }
+        return false;
     }
+
+    // Open a torrent's details from elsewhere (e.g. the requests panel). If it is
+    // not in the current results, search for its title and pick it out by id.
+    window.MouseSearchOpenBook = async function (id, { title = '' } = {}) {
+        if (openDeepLink(id)) return true;
+        if (!title) return false;
+        const params = new URLSearchParams({ query: title, search_in_title: 'true', searchType: 'all' });
+        restoreFormFromURL(params);
+        history.pushState({ type: 'search', query: params.toString() }, '', `?${params.toString()}`);
+        await performSearch(params.toString(), false, { skipPostSearchScroll: true });
+        return openDeepLink(id);
+    };
 
     // Result Click Handling (Download/Series)
     if (resultsContainer) {
@@ -8702,7 +8716,17 @@ document.addEventListener("DOMContentLoaded", async function () {
             initiateDownloadFlow(this, null);
         });
 
-        document.getElementById('detail-torrent-link').href = data.download_link;
+        const torrentLink = document.getElementById('detail-torrent-link');
+        if (torrentLink) {
+            // The server leaves the link out when this account can't download the book directly.
+            const canSave = !!data.download_link;
+            if (canSave) torrentLink.href = data.download_link;
+            else torrentLink.removeAttribute('href');
+            torrentLink.classList.toggle('disabled', !canSave);
+            torrentLink.setAttribute('aria-disabled', String(!canSave));
+            torrentLink.tabIndex = canSave ? 0 : -1;
+            torrentLink.title = canSave ? 'Download the .torrent file' : "Your account can't download this book directly.";
+        }
 
         const kindleBtn = document.getElementById('detail-kindle-btn');
         if (kindleBtn) {

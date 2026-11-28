@@ -1666,6 +1666,28 @@ input:disabled, select:disabled {
     opacity: 0.6;
 }
 
+/* Secondary action next to Download in the book details modal. */
+/* The action row sits where the hero fades into the page, so use the page's
+   text colour rather than the hero's white. */
+.detail-torrent-link {
+    color: var(--bs-body-color);
+    opacity: 0.75;
+    text-decoration: none;
+    font-size: 0.875rem;
+}
+
+.detail-torrent-link:hover,
+.detail-torrent-link:focus-visible {
+    color: var(--bs-body-color);
+    opacity: 1;
+    text-decoration: underline;
+}
+
+.detail-torrent-link.disabled {
+    color: var(--bs-body-color);
+    opacity: 0.4;
+}
+
 /* --- Accounts --- */
 .login-page {
     max-width: 420px;
@@ -1692,7 +1714,8 @@ input:disabled, select:disabled {
 }
 
 #requestBookModal,
-#accountPasswordModal {
+#accountPasswordModal,
+#accountHardcoverModal {
     z-index: 1060;
 }
 

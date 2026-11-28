@@ -147,6 +147,64 @@
         });
     }
 
+    // ------------------------------------------------------------------ hardcover account
+    function renderHardcoverStatus(data) {
+        const status = $('hardcover-link-status');
+        if (!status) return;
+        const linked = !!data.linked;
+        $('hardcover-link-form').classList.toggle('d-none', linked);
+        $('hardcover-unlink-button').classList.toggle('d-none', !linked);
+        if (!data.enrichment_enabled) {
+            status.textContent = 'Hardcover is turned off on this MouseSearch.';
+        } else if (linked) {
+            status.innerHTML = `<i class="bi bi-check-circle-fill text-success me-1"></i>Linked to <strong>${escapeHtml(data.username)}</strong>. Your reading statuses show on search results and changes go to your library.`;
+        } else if (data.uses_shared) {
+            status.textContent = "Not linked: you're using the Hardcover account from Settings. Link your own to keep your library separate.";
+        } else {
+            status.textContent = 'Not linked: book info still shows, but reading statuses are hidden.';
+        }
+    }
+
+    function initHardcoverLink() {
+        const modal = $('accountHardcoverModal');
+        if (!modal) return;
+        modal.addEventListener('show.bs.modal', async () => {
+            showError($('hardcover-link-error'), '');
+            $('hardcover-link-token').value = '';
+            try {
+                renderHardcoverStatus(await api('/api/account/hardcover'));
+            } catch (error) {
+                showError($('hardcover-link-error'), error.message);
+            }
+        });
+        $('hardcover-link-form')?.addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const submit = $('hardcover-link-form').querySelector('button[type="submit"]');
+            setBusy(submit, true);
+            try {
+                const data = await api('/api/account/hardcover', {
+                    method: 'POST', body: { token: $('hardcover-link-token').value },
+                });
+                showError($('hardcover-link-error'), '');
+                renderHardcoverStatus(data);
+                toast(`${data.message} Search again to see your statuses.`, 'success');
+            } catch (error) {
+                showError($('hardcover-link-error'), error.message);
+            } finally {
+                setBusy(submit, false);
+            }
+        });
+        $('hardcover-unlink-button')?.addEventListener('click', async () => {
+            try {
+                const data = await api('/api/account/hardcover', { method: 'DELETE' });
+                renderHardcoverStatus(data);
+                toast(data.message, 'success');
+            } catch (error) {
+                showError($('hardcover-link-error'), error.message);
+            }
+        });
+    }
+
     // ------------------------------------------------------------------ book requests
     let pendingRequest = null;
 
@@ -186,8 +244,28 @@
             });
     }
 
+    function resultData(torrentId) {
+        const row = document.querySelector(`.result-item[data-torrent-id="${CSS.escape(String(torrentId))}"]`);
+        try {
+            return row?.dataset.json ? JSON.parse(row.dataset.json) : null;
+        } catch (error) {
+            return null;
+        }
+    }
+
     function initRequestFlow() {
-        if (!authEnabled || isAdmin || !caps.has('request')) return;
+        if (!authEnabled || isAdmin) return;
+
+        // Guests browse only: the details modal's download button is disabled.
+        if (!caps.has('request')) {
+            $('bookDetailsModal')?.addEventListener('shown.bs.modal', () => {
+                const modalBtn = $('detail-download-btn');
+                if (!modalBtn) return;
+                modalBtn.disabled = true;
+                modalBtn.innerHTML = '<i class="bi bi-eye me-1"></i> Browse only';
+            });
+            return;
+        }
 
         // Buttons the server marked "Request" open the request form directly
         // instead of the download confirmation.
@@ -205,15 +283,17 @@
             const torrentId = $('bookDetailsModal').dataset.currentTorrentId;
             if (!modalBtn || !torrentId) return;
             const listBtn = document.querySelector(`.add-to-client-button[data-id="${CSS.escape(torrentId)}"]`);
-            const needsRequest = !caps.has('download') || listBtn?.dataset.requiresRequest === '1';
+            const data = resultData(torrentId);
+            const needsRequest = data ? !data.can_download : (!caps.has('download') || listBtn?.dataset.requiresRequest === '1');
             if (needsRequest) {
                 modalBtn.dataset.requiresRequest = '1';
                 modalBtn.dataset.id = torrentId;
                 modalBtn.dataset.title = listBtn?.dataset.title || $('detail-title')?.textContent || '';
                 modalBtn.dataset.author = listBtn?.dataset.author || $('detail-authors')?.textContent || '';
                 modalBtn.innerHTML = '<i class="bi bi-inbox me-1"></i> Request';
-            } else {
+            } else if (modalBtn.dataset.requiresRequest) {
                 delete modalBtn.dataset.requiresRequest;
+                modalBtn.innerHTML = '<i class="bi bi-play-fill me-1"></i> Download';
             }
         });
 
@@ -290,7 +370,9 @@
             return `
                 <div class="request-item p-3">
                   <div class="d-flex justify-content-between gap-2">
-                    <div class="fw-semibold">${escapeHtml(item.title || `Torrent ${item.torrent_id}`)}</div>
+                    <a href="#book=${encodeURIComponent(item.torrent_id)}" class="fw-semibold link-body-emphasis request-book-link"
+                       data-open-book="${escapeHtml(item.torrent_id)}" data-title="${escapeHtml(item.title)}"
+                       title="Show book details">${escapeHtml(item.title || `Torrent ${item.torrent_id}`)}<i class="bi bi-box-arrow-up-right small ms-1 opacity-50"></i></a>
                     <div class="text-nowrap"><span class="badge ${badgeClass}">${escapeHtml(badgeText)}</span>${progress}</div>
                   </div>
                   <div class="small text-body-secondary">${escapeHtml(item.author)}${item.size ? ` · ${escapeHtml(item.size)}` : ''}${free}</div>
@@ -359,6 +441,13 @@
         }
     }
 
+    async function openRequestedBook(torrentId, title) {
+        bootstrap.Offcanvas.getOrCreateInstance($('requestsOffcanvas')).hide();
+        if (typeof window.MouseSearchOpenBook !== 'function') return;
+        const found = await window.MouseSearchOpenBook(torrentId, { title });
+        if (!found) toast("Couldn't find that book on MyAnonaMouse anymore.", 'warning');
+    }
+
     function initRequestsPanel() {
         const offcanvas = $('requestsOffcanvas');
         if (!offcanvas) return;
@@ -371,6 +460,12 @@
             refreshRequests();
         });
         $('requests-list')?.addEventListener('click', (event) => {
+            const bookLink = event.target.closest('[data-open-book]');
+            if (bookLink) {
+                event.preventDefault();
+                openRequestedBook(bookLink.dataset.openBook, bookLink.dataset.title);
+                return;
+            }
             const button = event.target.closest('[data-request-action]');
             if (button) handleRequestAction(button);
         });
@@ -673,6 +768,7 @@
 
     document.addEventListener('DOMContentLoaded', () => {
         initAccountMenu();
+        initHardcoverLink();
         initRequestFlow();
         initRequestsPanel();
         initAdmin();

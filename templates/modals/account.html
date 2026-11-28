@@ -33,6 +33,38 @@
   </div>
 </div>
 
+{% if HARDCOVER_ENRICHMENT_ENABLED %}
+<div class="modal fade" id="accountHardcoverModal" tabindex="-1" aria-labelledby="accountHardcoverModalLabel" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="accountHardcoverModalLabel">
+          <img src="{{ url_for('static', filename='icons/hardcover.png') }}" alt="" class="settings-inline-logo me-2">Your Hardcover account
+        </h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <p class="small" id="hardcover-link-status">Checking…</p>
+        <form id="hardcover-link-form" class="d-none" novalidate autocomplete="off">
+          <div class="form-floating mb-2">
+            <input type="password" class="form-control font-monospace" id="hardcover-link-token" placeholder="API token"
+              autocomplete="off" spellcheck="false">
+            <label for="hardcover-link-token">Your Hardcover API token</label>
+          </div>
+          <div class="form-text mb-3">
+            Find it at <a href="https://hardcover.app/account/api" target="_blank" rel="noopener noreferrer">hardcover.app/account/api</a>.
+            Only MouseSearch's server keeps it; it's used to show and change your own reading statuses.
+          </div>
+          <button type="submit" class="btn btn-primary">Link account</button>
+        </form>
+        <button type="button" class="btn btn-outline-danger btn-sm d-none" id="hardcover-unlink-button">Unlink</button>
+        <div class="alert alert-danger small mt-3 mb-0 d-none" id="hardcover-link-error" role="alert"></div>
+      </div>
+    </div>
+  </div>
+</div>
+{% endif %}
+
 {% if 'request' in CURRENT_ACCOUNT.capabilities %}
 <div class="modal fade" id="requestBookModal" tabindex="-1" aria-labelledby="requestBookModalLabel" aria-hidden="true">
   <div class="modal-dialog modal-dialog-centered">

@@ -196,14 +196,14 @@
         </div>
 
         <div class="col-lg-3 d-none d-lg-block actions-column-adaptive p-3 d-flex flex-column justify-content-center">
-            {% if result.download_link %}
+            {% if result.has_download %}
             <div class="d-grid gap-2" style="width:100%" {% if CLIENT_STATUS !='CONNECTED'
                 %}title="Torrent client is not connected." {% endif %}>
 
-                {% set result_is_free = (result.free | string) == '1' or (result.personal_freeleech | string) == '1' or ((result.fl_vip | string) == '1' and IS_VIP_ACTIVE) %}
+                {# can_download is decided server-side from the account's download policy. #}
                 {% set member = CURRENT_ACCOUNT if (AUTH_ENABLED and CURRENT_ACCOUNT and not IS_ADMIN) else None %}
                 {% set browse_only = member and 'request' not in member.capabilities %}
-                {% set needs_request = member and not browse_only and ('download' not in member.capabilities or (member.download_policy == 'freeleech' and not result_is_free)) %}
+                {% set needs_request = member and not browse_only and not result.can_download %}
                 {% if browse_only %}
                 <button type="button" class="btn btn-outline-secondary btn-sm w-100 fw-semibold" disabled
                     title="Guest accounts can search and browse only.">

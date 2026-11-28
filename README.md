@@ -601,9 +601,17 @@ Each account has a role and, for users, a download setting. Everyone shares the 
 
 Non-administrators never see settings or stored credentials. When a user downloads, MouseSearch takes the download link and freeleech status from its own MAM results rather than from the browser, ignores custom destination paths, and never spends a wedge unless the account is set to *download anything*. MAM cookies are only ever sent to MAM.
 
+MAM download links work without signing in to MAM, so search results only include them for torrents the viewer may download directly. Everyone else sees **Request**, and **Save .torrent** in the book details is disabled.
+
 ### Book requests
 
-Users who can't download a torrent directly see **Request** instead of **Download**. Requests (with an optional note) appear under **Book requests** for administrators, with a badge for pending ones. **Approve** sends the torrent to the client through the normal download path, and **Approve with wedge** spends a freeleech wedge on it. Requesters are notified live when their request is approved or declined, and **My requests** shows the download's progress. Downloads record who requested and approved them in `database.json`.
+Users who can't download a torrent directly see **Request** instead of **Download**. Requests (with an optional note) appear under **Book requests** for administrators, with a badge for pending ones. Click a request's title to open the book's details. **Approve** sends the torrent to the client through the normal download path, and **Approve with wedge** spends a freeleech wedge on it. Requesters are notified live when their request is approved or declined, and **My requests** shows the download's progress. Downloads record who requested and approved them in `database.json`.
+
+### Hardcover accounts
+
+Everyone can link their own Hardcover account from the account menu (**Hardcover account**) with their API token from [hardcover.app/account/api](https://hardcover.app/account/api). Their reading statuses then show on search results, and status changes go to their own library.
+
+Without a link, administrators keep using the token from **Settings → Hardcover**, as before. Other accounts still get book information from that token, but its owner's reading statuses are hidden from them. Enrichment results for a search only go to the person who searched.
 
 ### Reverse proxy sign-in (Authelia, Authentik, oauth2-proxy, …)
 

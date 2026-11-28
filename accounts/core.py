@@ -81,6 +81,11 @@ ENDPOINT_CAPABILITIES: dict[str, str] = {
     "hardcover_enrichment_queue": CAP_BROWSE,
     "hardcover_series_details": CAP_BROWSE,
     "hardcover_get_user_book": CAP_BROWSE,
+    # Library status changes go to the viewer's own linked Hardcover account.
+    "hardcover_update_user_book_status": CAP_BROWSE,
+    "account_hardcover_status": CAP_BROWSE,
+    "account_hardcover_link": CAP_BROWSE,
+    "account_hardcover_unlink": CAP_BROWSE,
     # Saved per user for non-administrators (see app.py).
     "update_result_display_fields": CAP_BROWSE,
     "update_results_sort_mode": CAP_BROWSE,
@@ -357,6 +362,8 @@ def client_account_payload(account: dict | None) -> dict | None:
         "can_logout": method == "session",
         "proxy_logout_url": str(_config("AUTH_PROXY_LOGOUT_URL") or "") if method == "proxy" else "",
         "can_change_password": method == "session" or bool(account.get("has_password")),
+        "hardcover_linked": bool(account.get("hardcover_token")),
+        "hardcover_username": account.get("hardcover_username") or "",
     }
 
 

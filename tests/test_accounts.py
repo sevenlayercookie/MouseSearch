@@ -573,6 +573,124 @@ class AuthSettingsTests(AppAuthTestCase):
         self.assertEqual(saved[0]["AUTH_WEBHOOK_TOKEN"], "hook-token")
 
 
+class DownloadLinkTests(AppAuthTestCase):
+    def results(self):
+        self.remember(tid="301", free=1)
+        self.remember(tid="302", free=0)
+        return [
+            {"id": "301", "dl": "secret301", "download_link": f"{MAM}/tor/download.php/secret301?tid=301"},
+            {"id": "302", "dl": "secret302", "download_link": f"{MAM}/tor/download.php/secret302?tid=302"},
+        ]
+
+    def check(self, policy, role="user"):
+        user = self.add_user(f"u-{policy}-{role}", role=role, policy=policy)
+        results = self.results()
+        app_module.withhold_download_links(results, user)
+        return {item["id"]: (item["can_download"], bool(item["download_link"]), "dl" in item) for item in results}
+
+    async def test_links_only_reach_accounts_that_may_download(self):
+        self.assertEqual(self.check("unrestricted"), {"301": (True, True, True), "302": (True, True, True)})
+        self.assertEqual(self.check("freeleech"), {"301": (True, True, True), "302": (False, False, False)})
+        self.assertEqual(self.check("approval"), {"301": (False, False, False), "302": (False, False, False)})
+        self.assertEqual(self.check("unrestricted", role="guest"), {"301": (False, False, False), "302": (False, False, False)})
+        results = self.results()
+        app_module.withhold_download_links(results, self.admin)
+        self.assertTrue(all(item["can_download"] and item["download_link"] for item in results))
+
+    async def test_withheld_results_still_render_with_a_request_button(self):
+        user = self.add_user("kid", policy="approval")
+        results = [dict(mam_result(tid="303"), dl="secret303", my_snatched=0)]
+        self.remember(tid="303")
+        app_module.withhold_download_links(results, user)
+        async with self.app.test_request_context("/mam/search"):
+            from quart import g
+            g._account_resolved, g.account, g.auth_method = True, user, "session"
+            html = await app_module.render_template(
+                "partials/results.html", results=results, categories={}, CLIENT_STATUS="CONNECTED",
+                RESULTS_DISPLAY_FIELDS=[], DESTINATION_PATHS=[], TYPE_SPECIFIC_TORRENT_CATEGORIES=[],
+            )
+        self.assertNotIn("secret303", html)
+        self.assertIn('data-requires-request="1"', html)
+
+
+class HardcoverLinkTests(AppAuthTestCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.app.config.update({"HARDCOVER_ENRICHMENT_ENABLED": True, "HARDCOVER_API_TOKEN": "shared-token"})
+
+    async def asyncTearDown(self):
+        await app_module.close_personal_hardcover_clients()
+        await super().asyncTearDown()
+
+    def test_whose_library_each_account_sees(self):
+        token = app_module.viewer_hardcover_token
+        self.assertEqual(token(self.admin), ("shared-token", True))
+        self.assertEqual(token(dict(core.IMPLICIT_ADMIN)), ("shared-token", True))
+        member = self.add_user("kid")
+        self.assertEqual(token(member), ("shared-token", False))
+        store.set_hardcover_link(member["id"], "kid-token", "kidreads")
+        self.assertEqual(token(store.get_user(member["id"])), ("kid-token", True))
+
+    async def test_link_and_unlink(self):
+        member = self.add_user("kid")
+        client = await self.sign_in("kid")
+        with patch.object(app_module, "verify_personal_hardcover_token", AsyncMock(return_value=(None, "bad token"))):
+            bad = await client.post("/api/account/hardcover", json={"token": "nope"}, headers=SAME_ORIGIN)
+        self.assertEqual(bad.status_code, 400)
+        with patch.object(app_module, "verify_personal_hardcover_token", AsyncMock(return_value=("kidreads", ""))):
+            ok = await client.post("/api/account/hardcover", json={"token": "Bearer kid-token"}, headers=SAME_ORIGIN)
+        body = await ok.get_json()
+        self.assertEqual((ok.status_code, body["linked"], body["username"]), (200, True, "kidreads"))
+        self.assertEqual(store.get_user(member["id"])["hardcover_token"], "kid-token")
+        self.assertNotIn("kid-token", await ok.get_data(as_text=True))
+        users = await (await (await self.sign_in("admin", self.app.test_client())).get("/api/users")).get_data(as_text=True)
+        self.assertNotIn("kid-token", users)
+        gone = await client.delete("/api/account/hardcover", headers=SAME_ORIGIN)
+        self.assertFalse((await gone.get_json())["linked"])
+        self.assertIsNone(store.get_user(member["id"])["hardcover_token"])
+
+    async def test_unlinked_members_cannot_use_the_shared_library(self):
+        self.add_user("kid")
+        client = await self.sign_in("kid")
+        read = await client.get("/hardcover/user-book/5")
+        change = await client.post("/hardcover/user-book/status", json={"book_id": 5, "status_id": 1}, headers=SAME_ORIGIN)
+        self.assertEqual((read.status_code, change.status_code), (403, 403))
+        self.assertIn("Link your Hardcover account", (await change.get_json())["message"])
+
+    async def test_enrichment_strips_borrowed_library_data_and_reaches_only_the_searcher(self):
+        enrichment = {"hardcover": {"object_type": "book", "book_id": 7, "user_book": {"status_id": 3},
+                                    "user_book_known": True, "user_actions_available": True}}
+
+        class FakeRunner:
+            def __init__(self, *args):
+                pass
+
+            async def run(self, results, publish, shared_cache=None):
+                await publish(0, results[0], enrichment)
+
+        rate = AsyncMock(return_value=0)
+        fake_client = type("C", (), {"rate_controller": type("R", (), {"current_requests_per_minute": rate})()})()
+        broadcast = AsyncMock()
+        with patch.object(app_module, "HardcoverBatchRunner", FakeRunner), \
+                patch.object(app_module, "hardcover_client_for_token", lambda token: fake_client), \
+                patch.object(app_module, "broadcast_payload", broadcast):
+            app_module.initialize_hardcover_enrichment_batch("s1", [{"id": "1"}], token="shared-token",
+                                                             personal=False, owner_user_id=42)
+            await app_module.run_hardcover_enrichment_batch("s1", [{"id": "1"}])
+        sent = broadcast.await_args.args[0]["enrichment"]["hardcover"]
+        self.assertIsNone(sent["user_book"])
+        self.assertFalse(sent["user_actions_available"])
+        self.assertEqual(broadcast.await_args.kwargs["user_ids"], {42})
+        self.assertEqual(enrichment["hardcover"]["user_book"], {"status_id": 3})  # original untouched
+
+        # Another account can't read that search's results.
+        self.add_user("sibling")
+        sibling = await self.sign_in("sibling")
+        status = await (await sibling.get("/hardcover/enrichment/s1")).get_json()
+        self.assertEqual(status["results"], [])
+        app_module.hardcover_enrichment_batches.pop("s1", None)
+
+
 class EventAudienceTests(unittest.IsolatedAsyncioTestCase):
     async def test_events_reach_only_their_audience(self):
         admin_q, user_q, other_q = asyncio.Queue(), asyncio.Queue(), asyncio.Queue()

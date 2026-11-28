@@ -56,7 +56,10 @@ app = Quart(__name__)
 UPSTREAM_CLIENT: httpx.AsyncClient | None = None
 MAM_PROXY_CLIENT: httpx.AsyncClient | None = None
 HARDCOVER_CLIENT: HardcoverClient | None = None
-HARDCOVER_USER_BOOK_PRELOAD_ACTIVE = False
+# Clients for users' own linked Hardcover tokens, keyed by token. Each keeps
+# its own library cache, so one person's statuses never show for another.
+HARDCOVER_PERSONAL_CLIENTS: dict[str, HardcoverClient] = {}
+HARDCOVER_USER_BOOK_PRELOADS_ACTIVE: set[int] = set()
 
 torrent_client = None
 mam_session_cookies = {}
@@ -939,6 +942,7 @@ async def shutdown():
     if HARDCOVER_CLIENT is not None:
         await HARDCOVER_CLIENT.aclose()
         HARDCOVER_CLIENT = None
+    await close_personal_hardcover_clients()
 
     global UPSTREAM_CLIENT
     if UPSTREAM_CLIENT is not None:
@@ -2337,6 +2341,7 @@ async def load_new_app_config():
     ):
         await HARDCOVER_CLIENT.aclose()
         HARDCOVER_CLIENT = None
+        await close_personal_hardcover_clients()
     
     # Update path globals
     global ORGANIZED_PATH, LOCAL_TORRENT_DOWNLOAD_PATH, REMOTE_TORRENT_DOWNLOAD_PATH
@@ -5084,6 +5089,32 @@ def trusted_torrent_snapshot(item: dict, *, vip_active: bool) -> dict:
     }
 
 
+def viewer_can_download_directly(account: dict | None, torrent_id) -> bool:
+    """Whether ``account`` may send this (recently searched) torrent straight to the client."""
+    if account is None:
+        return False
+    if has_capability(account, CAP_ADMIN):
+        return True
+    cached = trusted_search_results.get(str(torrent_id or "").strip())
+    if not cached:
+        return False
+    return direct_download_decision(account, is_free=cached["torrent"]["is_free"])[0]
+
+
+def withhold_download_links(results: list[dict], account: dict | None) -> None:
+    """Remove MAM download links the viewer may not use directly.
+
+    A MAM ``dl`` link downloads the .torrent without signing in to MAM, so a
+    user who has to request a book must not receive it in the page.
+    """
+    for item in results:
+        item["has_download"] = bool(item.get("download_link"))
+        item["can_download"] = item["has_download"] and viewer_can_download_directly(account, item.get("id"))
+        if not item["can_download"]:
+            item["download_link"] = ""
+            item.pop("dl", None)
+
+
 def remember_search_result(item: dict, *, vip_active: bool) -> None:
     snapshot = trusted_torrent_snapshot(item, vip_active=vip_active)
     if not snapshot["id"].isdigit() or not snapshot["download_link"]:
@@ -5303,48 +5334,120 @@ def format_mam_search_error(exc: Exception) -> str:
     return "MAM search failed due to an unexpected error."
 
 
+def global_hardcover_token() -> str:
+    return str(app.config.get("HARDCOVER_API_TOKEN") or "").strip()
+
+
+def personal_hardcover_token(account: dict | None) -> str:
+    """The token whose Hardcover library ``account`` sees, or '' for none.
+
+    Someone's own linked account wins. Without one, administrators (and
+    everyone while sign-in is off) use the token from Settings, as before;
+    other accounts get catalog data only.
+    """
+    if account is None:
+        return ""
+    own = str(account.get("hardcover_token") or "").strip()
+    if own:
+        return own
+    if account.get("implicit") or has_capability(account, CAP_ADMIN):
+        return global_hardcover_token()
+    return ""
+
+
+def viewer_hardcover_token(account: dict | None) -> tuple[str, bool]:
+    """``(token, personal)`` to use for ``account``; ``personal`` means library data is theirs."""
+    personal = personal_hardcover_token(account)
+    if personal:
+        return personal, True
+    return global_hardcover_token(), False
+
+
 def hardcover_enrichment_is_active() -> bool:
-    token = str(app.config.get("HARDCOVER_API_TOKEN") or "").strip()
-    return bool(app.config.get("HARDCOVER_ENRICHMENT_ENABLED", True) and token)
+    if not coerce_bool(app.config.get("HARDCOVER_ENRICHMENT_ENABLED", True), True):
+        return False
+    token, _ = viewer_hardcover_token(accounts.current_account_or_none())
+    return bool(token)
 
 
-def create_hardcover_client() -> HardcoverClient | None:
-    global HARDCOVER_CLIENT
-    if not hardcover_enrichment_is_active():
-        return None
-
-    token = str(app.config.get("HARDCOVER_API_TOKEN") or "").strip()
+def _new_hardcover_client(token: str) -> HardcoverClient:
     endpoint = str(app.config.get("HARDCOVER_API_URL") or FALLBACK_CONFIG["HARDCOVER_API_URL"]).strip()
     user_agent = str(app.config.get("HARDCOVER_USER_AGENT") or FALLBACK_CONFIG["HARDCOVER_USER_AGENT"]).strip()
     rate_limit = int(app.config.get("HARDCOVER_RATE_LIMIT", FALLBACK_CONFIG["HARDCOVER_RATE_LIMIT"]))
+    return HardcoverClient(
+        token,
+        endpoint=endpoint,
+        user_agent=user_agent,
+        timeout_seconds=30.0,
+        rate_limit=rate_limit,
+    )
+
+
+def create_hardcover_client() -> HardcoverClient | None:
+    """The client for the token in Settings (shared catalog lookups)."""
+    global HARDCOVER_CLIENT
+    token = global_hardcover_token()
+    if not coerce_bool(app.config.get("HARDCOVER_ENRICHMENT_ENABLED", True), True) or not token:
+        return None
     if HARDCOVER_CLIENT is None:
-        HARDCOVER_CLIENT = HardcoverClient(
-            token,
-            endpoint=endpoint,
-            user_agent=user_agent,
-            timeout_seconds=30.0,
-            rate_limit=rate_limit,
-        )
+        HARDCOVER_CLIENT = _new_hardcover_client(token)
     return HARDCOVER_CLIENT
 
 
-async def preload_hardcover_user_book_cache() -> None:
-    global HARDCOVER_USER_BOOK_PRELOAD_ACTIVE
+def hardcover_client_for_token(token: str) -> HardcoverClient | None:
+    token = str(token or "").strip()
+    if not token or not coerce_bool(app.config.get("HARDCOVER_ENRICHMENT_ENABLED", True), True):
+        return None
+    if token == global_hardcover_token():
+        return create_hardcover_client()
+    client = HARDCOVER_PERSONAL_CLIENTS.get(token)
+    if client is None:
+        client = HARDCOVER_PERSONAL_CLIENTS[token] = _new_hardcover_client(token)
+    return client
 
-    client = create_hardcover_client()
-    if client is None or HARDCOVER_USER_BOOK_PRELOAD_ACTIVE:
+
+def viewer_hardcover_client(account: dict | None = None) -> tuple[HardcoverClient | None, bool]:
+    """``(client, personal)`` for the signed-in viewer (see ``viewer_hardcover_token``)."""
+    if account is None:
+        account = accounts.current_account_or_none()
+    token, personal = viewer_hardcover_token(account)
+    return hardcover_client_for_token(token), personal
+
+
+async def close_personal_hardcover_clients(token: str | None = None) -> None:
+    tokens = [token] if token else list(HARDCOVER_PERSONAL_CLIENTS)
+    for key in tokens:
+        client = HARDCOVER_PERSONAL_CLIENTS.pop(key, None)
+        if client is not None:
+            await client.aclose()
+
+
+async def preload_hardcover_user_book_cache(client: HardcoverClient | None = None) -> None:
+    client = client or create_hardcover_client()
+    if client is None or id(client) in HARDCOVER_USER_BOOK_PRELOADS_ACTIVE:
         return
     await client.resolve_identity()
     if not client.user_features_available:
         return
 
-    HARDCOVER_USER_BOOK_PRELOAD_ACTIVE = True
+    HARDCOVER_USER_BOOK_PRELOADS_ACTIVE.add(id(client))
     try:
         await client.user_book_map()
     except Exception as exc:
         app.logger.warning(f"[HARDCOVER] User book cache preload failed: {exc}")
     finally:
-        HARDCOVER_USER_BOOK_PRELOAD_ACTIVE = False
+        HARDCOVER_USER_BOOK_PRELOADS_ACTIVE.discard(id(client))
+
+
+def impersonal_hardcover_enrichment(enrichment: dict) -> dict:
+    """Drop the token owner's library data for a viewer whose library it isn't."""
+    cleaned = copy.deepcopy(enrichment)
+    metadata = cleaned.get("hardcover")
+    if isinstance(metadata, dict):
+        metadata["user_book"] = None
+        metadata["user_book_known"] = False
+        metadata["user_actions_available"] = False
+    return cleaned
 
 
 def get_cached_hardcover_series_response(series_id: int) -> dict | None:
@@ -5419,7 +5522,20 @@ def prune_hardcover_enrichment_batches() -> None:
         hardcover_enrichment_batches.pop(search_id, None)
 
 
-def initialize_hardcover_enrichment_batch(search_id: str, results: list[dict]) -> None:
+def initialize_hardcover_enrichment_batch(
+    search_id: str,
+    results: list[dict],
+    *,
+    token: str = "",
+    personal: bool = True,
+    owner_user_id: int | None = None,
+) -> None:
+    """Start tracking a search's enrichment.
+
+    ``token`` is the Hardcover token to enrich with and ``owner_user_id`` the
+    account that searched (``None`` while sign-in is off); only they see the
+    results. Without ``personal``, the token's library data is stripped.
+    """
     prune_hardcover_enrichment_batches()
     now = time.time()
     source_results: dict[str, dict[str, Any]] = {}
@@ -5440,7 +5556,17 @@ def initialize_hardcover_enrichment_batch(search_id: str, results: list[dict]) -
         "source_results": source_results,
         "queued_torrent_ids": set(),
         "shared_enrichments": {},
+        "token": token,
+        "personal": personal,
+        "owner_user_id": owner_user_id,
     }
+
+
+def hardcover_batch_visible(batch: dict) -> bool:
+    owner = batch.get("owner_user_id")
+    if owner is None:
+        return True
+    return (accounts.current_account_or_none() or {}).get("id") == owner
 
 
 def store_hardcover_enrichment_result(search_id: str, index: int, torrent_id: str, enrichment: dict) -> None:
@@ -5495,7 +5621,9 @@ async def run_hardcover_enrichment_batch(search_id: str, results: list[dict]):
     if batch is None:
         return
 
-    client = create_hardcover_client()
+    client = hardcover_client_for_token(batch.get("token") or global_hardcover_token())
+    personal = bool(batch.get("personal", True))
+    owner_user_id = batch.get("owner_user_id")
     if client is None:
         queued_torrent_ids = batch.get("queued_torrent_ids")
         if isinstance(queued_torrent_ids, set):
@@ -5523,6 +5651,8 @@ async def run_hardcover_enrichment_batch(search_id: str, results: list[dict]):
         torrent_id = str(result.get("id") or "")
         if not torrent_id:
             return
+        if not personal:
+            enrichment = impersonal_hardcover_enrichment(enrichment)
         store_hardcover_enrichment_result(search_id, index, torrent_id, enrichment)
         payload = {
             "event": "hardcover-enrichment",
@@ -5531,7 +5661,7 @@ async def run_hardcover_enrichment_batch(search_id: str, results: list[dict]):
             "index": index,
             "enrichment": enrichment,
         }
-        await broadcast_payload(payload)
+        await broadcast_payload(payload, user_ids={owner_user_id} if owner_user_id is not None else None)
 
     started = time.monotonic()
     try:
@@ -5563,6 +5693,8 @@ async def run_hardcover_enrichment_batch(search_id: str, results: list[dict]):
 async def hardcover_enrichment_status(search_id):
     prune_hardcover_enrichment_batches()
     batch = hardcover_enrichment_batches.get(str(search_id or ""))
+    if batch and not hardcover_batch_visible(batch):
+        batch = None
     if not batch:
         return jsonify({
             "search_id": search_id,
@@ -5589,6 +5721,8 @@ async def hardcover_enrichment_queue(search_id):
     prune_hardcover_enrichment_batches()
     normalized_search_id = str(search_id or "")
     batch = hardcover_enrichment_batches.get(normalized_search_id)
+    if batch and not hardcover_batch_visible(batch):
+        batch = None
     if not batch:
         return jsonify({
             "status": "error",
@@ -5624,7 +5758,7 @@ async def hardcover_enrichment_queue(search_id):
 
 @app.route('/hardcover/series/<int:series_id>', methods=['GET'])
 async def hardcover_series_details(series_id):
-    client = create_hardcover_client()
+    client, _ = viewer_hardcover_client()
     if client is None or int(series_id) <= 0:
         return jsonify({"series": []})
 
@@ -5707,7 +5841,9 @@ async def hardcover_series_details(series_id):
 
 @app.route('/hardcover/user-book/<int:book_id>', methods=['GET'])
 async def hardcover_get_user_book(book_id):
-    client = create_hardcover_client()
+    client, personal = viewer_hardcover_client()
+    if client is not None and not personal:
+        return jsonify({"status": "error", "message": "Link your Hardcover account (account menu → Hardcover account) to see and change your reading status."}), 403
     if client is None:
         return jsonify({
             "status": "error",
@@ -5745,7 +5881,9 @@ async def hardcover_get_user_book(book_id):
 
 @app.route('/hardcover/user-book/status', methods=['POST'])
 async def hardcover_update_user_book_status():
-    client = create_hardcover_client()
+    client, personal = viewer_hardcover_client()
+    if client is not None and not personal:
+        return jsonify({"status": "error", "message": "Link your Hardcover account (account menu → Hardcover account) to see and change your reading status."}), 403
     if client is None:
         return jsonify({
             "status": "error",
@@ -5851,6 +5989,75 @@ async def hardcover_update_user_book_status():
         "book_id": book_id,
         "user_book": serialized_updated,
     })
+
+
+async def verify_personal_hardcover_token(token: str) -> tuple[str | None, str]:
+    """``(username, "")`` if ``token`` can read its owner's Hardcover library, else ``(None, reason)``."""
+    client = _new_hardcover_client(token)
+    try:
+        async with client:
+            await client.resolve_identity()
+    except HardcoverAPIError as exc:
+        return None, format_hardcover_probe_error(exc)[0]
+    except Exception as exc:
+        return None, str(exc) or "Hardcover request failed."
+    if not client.user_features_available:
+        return None, client.identity_error or "That token can't read a Hardcover account."
+    return client.viewer_username or f"Hardcover user {client.user_id}", ""
+
+
+def account_hardcover_payload(account: dict) -> dict:
+    own = bool(str(account.get("hardcover_token") or "").strip())
+    uses_shared = not own and bool(personal_hardcover_token(account))
+    return {
+        "linked": own,
+        "username": account.get("hardcover_username") or "",
+        "uses_shared": uses_shared,
+        "enrichment_enabled": coerce_bool(app.config.get("HARDCOVER_ENRICHMENT_ENABLED", True), True),
+    }
+
+
+@app.route('/api/account/hardcover', methods=['GET'])
+async def account_hardcover_status():
+    return jsonify(account_hardcover_payload(accounts.current_account()))
+
+
+@app.route('/api/account/hardcover', methods=['POST'])
+async def account_hardcover_link():
+    account = accounts.current_account()
+    if account.get("implicit"):
+        return jsonify({"status": "error", "message": "Sign-in is off; set the Hardcover token under Settings → Hardcover."}), 400
+    data = await request.get_json(silent=True) or {}
+    token = str(data.get("token") or "").strip()
+    if token.lower().startswith("bearer "):
+        token = token[7:].strip()
+    if not token:
+        return jsonify({"status": "error", "message": "Paste your Hardcover API token."}), 400
+    username, reason = await verify_personal_hardcover_token(token)
+    if username is None:
+        return jsonify({"status": "error", "message": f"Hardcover didn't accept that token: {reason}"}), 400
+    previous = str(account.get("hardcover_token") or "").strip()
+    account_store.set_hardcover_link(account["id"], token, username)
+    if previous and previous != token:
+        await close_personal_hardcover_clients(previous)
+    account.update(hardcover_token=token, hardcover_username=username)
+    app.logger.info(f"[HARDCOVER] {account['username']} linked Hardcover account '{username}'")
+    return jsonify({"status": "success", "message": f"Linked Hardcover account {username}.",
+                    **account_hardcover_payload(account)})
+
+
+@app.route('/api/account/hardcover', methods=['DELETE'])
+async def account_hardcover_unlink():
+    account = accounts.current_account()
+    if account.get("implicit"):
+        return jsonify({"status": "error", "message": "Sign-in is off; nothing to unlink."}), 400
+    previous = str(account.get("hardcover_token") or "").strip()
+    account_store.set_hardcover_link(account["id"], None)
+    if previous:
+        await close_personal_hardcover_clients(previous)
+    account.update(hardcover_token=None, hardcover_username="")
+    return jsonify({"status": "success", "message": "Unlinked your Hardcover account.",
+                    **account_hardcover_payload(account)})
 
 
 @app.route('/mam/search', methods=['GET'])
@@ -6117,6 +6324,8 @@ async def mam_search():
                 if str(item.get('my_snatched', 0)) != "1"
             ]
 
+        withhold_download_links(display_results, accounts.current_account_or_none())
+
         search_duration_ms = (time.monotonic() - search_started_at) * 1000
         app.logger.info(
             f"[SEARCH] results={len(display_results)} query_len={len(query)} "
@@ -6140,7 +6349,15 @@ async def mam_search():
             RESULTS_DISPLAY_FIELDS=display_pref("RESULTS_DISPLAY_FIELDS"),
         )
         if display_results and hardcover_enrichment_is_active():
-            initialize_hardcover_enrichment_batch(search_id, copy.deepcopy(display_results))
+            searcher = accounts.current_account_or_none() or {}
+            hardcover_token, hardcover_personal = viewer_hardcover_token(searcher)
+            initialize_hardcover_enrichment_batch(
+                search_id,
+                copy.deepcopy(display_results),
+                token=hardcover_token,
+                personal=hardcover_personal,
+                owner_user_id=searcher.get("id"),
+            )
         return rendered_results
     except Exception as e:
         error_message = format_mam_search_error(e)
@@ -6180,8 +6397,9 @@ async def index():
             pass
 
     language_choices = sorted(language_dict.items(), key=lambda item: item[0].lower())
-    if hardcover_enrichment_is_active():
-        app.add_background_task(preload_hardcover_user_book_cache)
+    hardcover_client, hardcover_personal = viewer_hardcover_client()
+    if hardcover_client is not None and hardcover_personal:
+        app.add_background_task(preload_hardcover_user_book_cache, hardcover_client)
 
     return await render_template(
         "index.html",
