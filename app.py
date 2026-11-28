@@ -4975,7 +4975,10 @@ SECRET_CONFIG_KEYS = (
 )
 # Display preferences that non-administrators keep per account. Administrators
 # (and everyone while sign-in is off) still change the shared defaults.
-USER_PREF_KEYS = ("RESULTS_DISPLAY_FIELDS", "RESULTS_SORT_MODE", "SEARCH_FILTER_DEFAULTS")
+# Display choices each signed-in person keeps for themselves. The values in
+# app.config are the shared default for anyone who hasn't chosen (new users,
+# guests, and everyone while sign-in is off).
+USER_PREF_KEYS = ("RESULTS_DISPLAY_FIELDS", "RESULTS_SORT_MODE", "SEARCH_FILTER_DEFAULTS", "HAPTICS_ENABLED")
 # SSE events about the shared MAM account's balance; only administrators get them.
 ADMIN_ONLY_SSE_EVENTS = {"mam-stats", "vip_purchase", "upload_purchase"}
 # The only events guests (visitors who aren't signed in) receive.
@@ -5016,16 +5019,20 @@ async def save_account_settings(changes: dict) -> None:
     app.config.update(changes)
 
 
-def _member_account() -> dict | None:
-    """The signed-in account if it is a non-administrator, else ``None``."""
+def _personal_account() -> dict | None:
+    """Whoever is using MouseSearch, if their display choices are their own.
+
+    Everyone signed in (administrators too) and guests; ``None`` while sign-in
+    is off, when choices change the shared default.
+    """
     account = accounts.current_account_or_none()
-    if account is None or account.get("implicit") or has_capability(account, CAP_ADMIN):
+    if account is None or account.get("implicit"):
         return None
     return account
 
 
 def display_pref(key: str):
-    account = _member_account()
+    account = _personal_account()
     prefs = (account or {}).get("prefs") or {}
     if key in prefs:
         return prefs[key]
@@ -5033,8 +5040,8 @@ def display_pref(key: str):
 
 
 def save_display_pref(key: str, value) -> bool:
-    """Save ``value`` for a non-administrator; ``False`` means save the shared default."""
-    account = _member_account()
+    """Save ``value`` for whoever is signed in; ``False`` means save the shared default."""
+    account = _personal_account()
     if account is None:
         return False
     if account.get("guest"):
@@ -6846,6 +6853,8 @@ async def update_settings():
     for key in FALLBACK_CONFIG.keys():
         if key in accounts.CONFIG_DEFAULTS:
             continue  # sign-in settings are saved through /api/auth/settings
+        if key in USER_PREF_KEYS and accounts.auth_enabled():
+            continue  # each person's own choice (Profile); the shared default is copied from there
         if key in boolean_fields: config_to_update[key] = key in form
         elif key in form: config_to_update[key] = form[key]
 
@@ -7068,6 +7077,22 @@ async def update_default_search_filters():
         "message": "Default filters saved.",
         "filters": normalized
     })
+
+
+@app.route("/api/account/prefs/default", methods=["POST"])
+async def make_prefs_default():
+    """An administrator's display choices become the default for everyone who hasn't chosen their own."""
+    account = accounts.current_account()
+    prefs = {key: value for key, value in (account.get("prefs") or {}).items() if key in USER_PREF_KEYS}
+    if not prefs:
+        return jsonify({"status": "error", "message": "You haven't changed any display choices yet."}), 400
+    config_to_update = app.config.copy()
+    config_to_update.update(prefs)
+    save_config(config_to_update)
+    app.config.update(prefs)
+    app.logger.info(f"[ACCOUNTS] {account.get('username')} made their display choices the default: {sorted(prefs)}")
+    return jsonify({"status": "success", "message": "Your display choices are now the default for everyone else.",
+                    "keys": sorted(prefs)})
 
 
 # --- ORGANIZE LOGIC ---

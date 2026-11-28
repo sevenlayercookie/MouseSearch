@@ -4054,7 +4054,8 @@ document.addEventListener("DOMContentLoaded", async function () {
 
     const hapticsToggle = document.getElementById('HAPTICS_ENABLED');
     const syncHapticsState = () => {
-        const enabled = hapticsToggle ? !!hapticsToggle.checked : true;
+        // The settings switch exists only while sign-in is off; otherwise it's the person's own choice.
+        const enabled = hapticsToggle ? !!hapticsToggle.checked : window.HAPTICS_ENABLED !== false;
         setHapticsEnabled(enabled);
     };
 

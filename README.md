@@ -622,6 +622,12 @@ MAM download links work without signing in to MAM, so search results only includ
 
 Only administrators choose where downloads go. Users and guests don't see the category picker or the path fields: their direct downloads use the default category for the book's type and your configured destination and path template, and for requests you pick the category and path when approving.
 
+### Profiles and preferences
+
+With sign-in on, everyone's display choices are their own and follow them to any device: sort order, the details shown on result cards, default search filters, light/dark theme and haptics. **Profile & preferences** in the account menu sets a display name, a profile picture (shown on the account menu; cropped to a square and shrunk in the browser before upload, which also drops photo metadata such as location) and the theme and haptics. Administrators see everyone's pictures in **Settings → Users** and can remove them.
+
+New users, guests and anyone who hasn't chosen yet get the shared defaults. An administrator sets those with **Make my choices the default for everyone** in their own Profile. While sign-in is off there's only the shared setting, as before.
+
 ### Guest access
 
 **Settings → Users → Guest access** lets people who aren't signed in search and read book details, with no account. It's off by default and only available while sign-in is on. Guests never see settings, account pages or other people's requests; they get a **Sign in** button instead.

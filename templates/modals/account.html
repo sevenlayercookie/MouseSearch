@@ -35,6 +35,72 @@
   </div>
 </div>
 
+<div class="modal fade" id="accountProfileModal" tabindex="-1" aria-labelledby="accountProfileModalLabel" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="accountProfileModalLabel"><i class="bi bi-person-gear me-2"></i>Profile &amp; preferences</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <div class="d-flex align-items-center gap-3 mb-4">
+          <div class="profile-avatar-preview flex-shrink-0" id="profile-avatar-preview" aria-hidden="true"></div>
+          <div class="d-flex flex-column gap-2">
+            <div class="d-flex gap-2 flex-wrap">
+              <label class="btn btn-sm btn-outline-primary mb-0" for="profile-avatar-input" id="profile-avatar-choose">
+                <i class="bi bi-image me-1"></i>Choose picture
+              </label>
+              <input type="file" class="d-none" id="profile-avatar-input" accept="image/png,image/jpeg,image/webp,image/heic,image/*">
+              <button type="button" class="btn btn-sm btn-outline-secondary d-none" id="profile-avatar-remove">Remove</button>
+            </div>
+            <div class="small text-body-secondary">Shown on your account menu. It's cropped to a square.</div>
+          </div>
+        </div>
+
+        <form id="profile-name-form" class="mb-4" novalidate>
+          <label class="form-label small text-body-secondary mb-1" for="profile-display-name">Display name</label>
+          <div class="input-group">
+            <input type="text" class="form-control" id="profile-display-name" maxlength="120"
+              placeholder="{{ CURRENT_ACCOUNT.username }}" value="{{ CURRENT_ACCOUNT.display_name }}">
+            <button type="submit" class="btn btn-outline-primary">Save</button>
+          </div>
+          <div class="form-text">You sign in as <strong>{{ CURRENT_ACCOUNT.username }}</strong>; this is the name shown in MouseSearch.</div>
+        </form>
+
+        <h6 class="text-uppercase section-title mb-2">Appearance</h6>
+        <div class="mb-3">
+          <div class="small text-body-secondary mb-1" id="profile-theme-label">Theme</div>
+          <div class="btn-group btn-group-sm w-100" role="group" aria-labelledby="profile-theme-label" id="profile-theme">
+            <input type="radio" class="btn-check" name="profile-theme" id="profile-theme-light" value="light" autocomplete="off">
+            <label class="btn btn-outline-secondary" for="profile-theme-light"><i class="bi bi-sun me-1"></i>Light</label>
+            <input type="radio" class="btn-check" name="profile-theme" id="profile-theme-dark" value="dark" autocomplete="off">
+            <label class="btn btn-outline-secondary" for="profile-theme-dark"><i class="bi bi-moon-stars me-1"></i>Dark</label>
+            <input type="radio" class="btn-check" name="profile-theme" id="profile-theme-auto" value="auto" autocomplete="off">
+            <label class="btn btn-outline-secondary" for="profile-theme-auto"><i class="bi bi-circle-half me-1"></i>Auto</label>
+          </div>
+        </div>
+        <div class="form-check form-switch mb-4">
+          <input class="form-check-input" type="checkbox" role="switch" id="profile-haptics" {% if HAPTICS_ENABLED is not false %}checked{% endif %}>
+          <label class="form-check-label" for="profile-haptics">Haptics (vibrate on taps, on phones that support it)</label>
+        </div>
+
+        <h6 class="text-uppercase section-title mb-2">Search &amp; results</h6>
+        <p class="small text-body-secondary mb-2">
+          Your sort order, the details shown on result cards and your default search filters are saved to your
+          profile as you change them, so they follow you to any device.
+        </p>
+        {% if IS_ADMIN %}
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="profile-make-default">
+          <i class="bi bi-people me-1"></i>Make my choices the default for everyone
+        </button>
+        <div class="form-text">For new users, guests and anyone who hasn't chosen their own.</div>
+        {% endif %}
+        <div class="alert alert-danger small mt-3 mb-0 d-none" id="profile-error" role="alert"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
 <div class="modal fade" id="accountSecurityModal" tabindex="-1" aria-labelledby="accountSecurityModalLabel" aria-hidden="true">
   <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
     <div class="modal-content">

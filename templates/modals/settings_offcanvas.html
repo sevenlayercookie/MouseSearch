@@ -298,6 +298,8 @@
             </div>
           </div>
 
+          {# With sign-in on, haptics is each person's choice (Profile & preferences). #}
+          {% if not AUTH_ENABLED %}
           <hr class="settings-divider my-4">
           <h6 class="text-uppercase section-title mb-3 mt-4">Interface</h6>
           <div class="card mb-3 border-secondary-subtle">
@@ -313,6 +315,7 @@
               </div>
             </div>
           </div>
+          {% endif %}
         </div>
 
         <div class="tab-pane fade" id="organize-pane" role="tabpanel" aria-labelledby="organize-tab" tabindex="0">

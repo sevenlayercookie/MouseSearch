@@ -344,6 +344,124 @@ class AuthorizationTests(AppAuthTestCase):
         self.assertEqual(store.get_user_by_username("kid")["prefs"]["RESULTS_SORT_MODE"], "title_desc")
 
 
+# A 1x1 PNG, JPEG and WebP header: enough for the type check.
+PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+WEBP_BYTES = b"RIFF\x24\x00\x00\x00WEBPVP8 " + b"\x00" * 64
+
+
+class ProfileTests(AppAuthTestCase):
+    async def upload(self, client, data, filename="avatar.png"):
+        from werkzeug.datastructures import FileStorage
+        import io
+        return await client.post("/api/account/avatar", headers=SAME_ORIGIN, files={
+            "avatar": FileStorage(io.BytesIO(data), filename=filename, name="avatar"),
+        })
+
+    async def test_administrators_display_choices_are_their_own_too(self):
+        client = await self.sign_in("admin")
+        shared = self.app.config["RESULTS_SORT_MODE"]
+        choice = next(mode for mode in app_module.RESULTS_SORT_MODES if mode != shared)
+        response = await client.post("/update_results_sort_mode", json={"sort_mode": choice}, headers=SAME_ORIGIN)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.app.config["RESULTS_SORT_MODE"], shared)
+        self.assertEqual(store.get_user_by_username("admin")["prefs"]["RESULTS_SORT_MODE"], choice)
+
+        # ...until they make them the default for everyone else.
+        with patch.object(app_module, "save_config") as save:
+            made = await client.post("/api/account/prefs/default", headers=SAME_ORIGIN)
+        self.assertEqual(made.status_code, 200)
+        self.assertEqual(self.app.config["RESULTS_SORT_MODE"], choice)
+        save.assert_called_once()
+
+    async def test_only_administrators_set_the_shared_default(self):
+        self.add_user("kid")
+        client = await self.sign_in("kid")
+        await client.post("/update_results_sort_mode", json={"sort_mode": "title_desc"}, headers=SAME_ORIGIN)
+        response = await client.post("/api/account/prefs/default", headers=SAME_ORIGIN)
+        self.assertEqual(response.status_code, 403)
+
+    async def test_sign_in_off_still_changes_the_shared_default(self):
+        self.app.config["AUTH_ENABLED"] = False
+        shared = self.app.config["RESULTS_SORT_MODE"]
+        choice = next(mode for mode in app_module.RESULTS_SORT_MODES if mode != shared)
+        await self.client.post("/update_results_sort_mode", json={"sort_mode": choice}, headers=SAME_ORIGIN)
+        self.assertEqual(self.app.config["RESULTS_SORT_MODE"], choice)
+
+    async def test_profile_name_theme_and_haptics(self):
+        self.add_user("kid")
+        client = await self.sign_in("kid")
+        response = await client.patch("/api/account/profile", headers=SAME_ORIGIN,
+                                       json={"display_name": "  Kiddo ", "theme": "dark", "haptics": False})
+        self.assertEqual(response.status_code, 200, await response.get_data(as_text=True))
+        account = (await response.get_json())["account"]
+        self.assertEqual((account["display_name"], account["theme"]), ("Kiddo", "dark"))
+        user = store.get_user_by_username("kid")
+        self.assertIs(user["prefs"]["HAPTICS_ENABLED"], False)
+        page = await (await client.get("/", headers={"Accept": "text/html"})).get_data(as_text=True)
+        self.assertIn('<meta name="mousesearch-theme" content="dark">', page)
+        self.assertIn("window.HAPTICS_ENABLED = false;", page)
+        self.assertIn('id="accountProfileModal"', page)
+        bad = await client.patch("/api/account/profile", json={"theme": "neon"}, headers=SAME_ORIGIN)
+        self.assertEqual(bad.status_code, 400)
+        # Role and policy aren't the person's to change.
+        await client.patch("/api/account/profile", json={"role": "admin", "download_policy": "unrestricted"},
+                           headers=SAME_ORIGIN)
+        self.assertEqual(store.get_user_by_username("kid")["role"], "user")
+
+    async def test_haptics_in_settings_is_left_alone_while_sign_in_is_on(self):
+        client = await self.sign_in("admin")
+        self.app.config["HAPTICS_ENABLED"] = True
+        with patch.object(app_module, "save_config"):
+            await client.post("/update_settings", form={"MAM_ID": ""}, headers=SAME_ORIGIN)
+        self.assertTrue(self.app.config["HAPTICS_ENABLED"])
+
+    async def test_profile_picture_upload_and_access(self):
+        kid = self.add_user("kid")
+        self.add_user("sibling")
+        client = await self.sign_in("kid")
+        self.assertEqual((await self.upload(client, b"<svg onload=alert(1)>", "a.svg")).status_code, 400)
+        self.assertEqual((await self.upload(client, b"\x89PNG\r\n\x1a\n" + b"0" * (600 * 1024))).status_code, 400)
+        ok = await self.upload(client, WEBP_BYTES, "a.webp")
+        self.assertEqual(ok.status_code, 200, await ok.get_data(as_text=True))
+        url = (await ok.get_json())["account"]["avatar_url"]
+        self.assertTrue(url.startswith(f"/api/users/{kid['id']}/avatar?v="))
+
+        image = await client.get(url)
+        self.assertEqual(image.status_code, 200)
+        self.assertEqual(image.headers["Content-Type"], "image/webp")
+        self.assertEqual(image.headers["X-Content-Type-Options"], "nosniff")
+        self.assertIn("sandbox", image.headers["Content-Security-Policy"])
+        self.assertEqual(await image.get_data(), WEBP_BYTES)
+
+        # Other users can't see it; administrators can, and can remove it.
+        sibling = await self.sign_in("sibling", self.app.test_client())
+        self.assertEqual((await sibling.get(url)).status_code, 404)
+        admin = await self.sign_in("admin", self.app.test_client())
+        self.assertEqual((await admin.get(url)).status_code, 200)
+        users = (await (await admin.get("/api/users")).get_json())["users"]
+        self.assertEqual(next(u for u in users if u["username"] == "kid")["avatar_url"], url)
+
+        # Replacing and removing.
+        replaced = await self.upload(client, PNG_BYTES)
+        self.assertNotEqual((await replaced.get_json())["account"]["avatar_url"], url)
+        removed = await client.delete("/api/account/avatar", headers=SAME_ORIGIN)
+        self.assertEqual((await removed.get_json())["account"]["avatar_url"], "")
+        self.assertIsNone(store.get_avatar(kid["id"]))
+        self.assertEqual((await admin.delete(f"/api/users/{kid['id']}/avatar", headers=SAME_ORIGIN)).status_code, 200)
+
+    async def test_guests_have_no_profile(self):
+        self.app.config["AUTH_GUEST_ENABLED"] = True
+        self.assertEqual((await self.client.patch("/api/account/profile", json={"theme": "dark"},
+                                                  headers=SAME_ORIGIN)).status_code, 403)
+        self.assertEqual((await self.upload(self.client, PNG_BYTES)).status_code, 403)
+
+    async def test_deleting_a_user_deletes_their_picture(self):
+        kid = self.add_user("kid")
+        store.set_avatar(kid["id"], PNG_BYTES)
+        store.delete_user(kid["id"])
+        self.assertIsNone(store.get_avatar(kid["id"]))
+
+
 class DownloadPolicyTests(AppAuthTestCase):
     async def test_approval_users_must_request(self):
         self.add_user("kid", policy="approval")

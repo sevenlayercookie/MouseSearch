@@ -2,12 +2,17 @@
 <html lang="en" data-bs-theme="dark">
 
 <head>
+  {% if AUTH_ENABLED and CURRENT_ACCOUNT and CURRENT_ACCOUNT.theme %}
+  {# The signed-in person's theme follows them to every browser. #}
+  <meta name="mousesearch-theme" content="{{ CURRENT_ACCOUNT.theme }}">
+  {% endif %}
   <script src="{{ url_for('static', filename='bootstrap/js/color-modes.js') }}"></script>
   <script>
     window.APP_BASE = {{ request.root_path | tojson }};
     window.LANGUAGE_MAP = {{ LANGUAGE_MAP | tojson }};
     window.DEFAULT_LANGUAGE_ID = {{ DEFAULT_LANGUAGE_ID | tojson }};
     window.DEFAULT_SEARCH_FILTERS = {{ SEARCH_FILTER_DEFAULTS | tojson }};
+    window.HAPTICS_ENABLED = {{ (HAPTICS_ENABLED is not false) | tojson }};
     window.LEGACY_CATEGORY_URL = "{{ url_for('static', filename='categoryDefinitionsLegacy.json') }}";
     window.AUTO_ORGANIZE_MEDIA_TYPES = {{ AUTO_ORGANIZE_MEDIA_TYPES | tojson }};
     window.DESTINATION_PATHS = {{ DESTINATION_PATHS | tojson }};
@@ -156,14 +161,20 @@
       <div class="dropdown me-2 flex-shrink-0" id="account-menu">
         <button class="btn btn-outline-light btn-sm dropdown-toggle d-flex align-items-center account-menu-button" type="button"
           data-bs-toggle="dropdown" aria-expanded="false" aria-label="Account menu">
-          <i class="bi bi-person-circle me-1"></i>
-          <span class="text-truncate d-none d-sm-inline">{{ CURRENT_ACCOUNT.display_name or CURRENT_ACCOUNT.username }}</span>
+          {% if CURRENT_ACCOUNT.avatar_url %}
+          <img src="{{ CURRENT_ACCOUNT.avatar_url }}" alt="" class="account-avatar me-1" id="account-menu-avatar">
+          {% else %}
+          <i class="bi bi-person-circle me-1" id="account-menu-avatar-icon"></i>
+          {% endif %}
+          <span class="text-truncate d-none d-sm-inline" id="account-menu-name">{{ CURRENT_ACCOUNT.display_name or CURRENT_ACCOUNT.username }}</span>
         </button>
         <ul class="dropdown-menu dropdown-menu-end shadow">
           <li><h6 class="dropdown-header">
             Signed in as <strong>{{ CURRENT_ACCOUNT.username }}</strong><br>
             <span class="small" id="account-menu-role"></span>
           </h6></li>
+          <li><button class="dropdown-item" type="button" data-bs-toggle="modal" data-bs-target="#accountProfileModal">
+            <i class="bi bi-person-gear me-2"></i>Profile &amp; preferences</button></li>
           {% if 'request' in CURRENT_ACCOUNT.capabilities %}
           <li><button class="dropdown-item" type="button" data-bs-toggle="offcanvas" data-bs-target="#requestsOffcanvas">
             <i class="bi bi-inbox me-2"></i>{{ 'Requests' if IS_ADMIN else 'My requests' }}</button></li>

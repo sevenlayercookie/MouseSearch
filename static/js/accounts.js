@@ -946,7 +946,7 @@
             return `
                 <tr>
                   <td>
-                    <div class="fw-semibold">${escapeHtml(user.display_name || user.username)}${you}${disabled}</div>
+                    <div class="fw-semibold d-flex align-items-center gap-2">${user.avatar_url ? `<img src="${escapeHtml(user.avatar_url)}" alt="" class="account-avatar">` : ''}<span>${escapeHtml(user.display_name || user.username)}${you}${disabled}</span></div>
                     <div class="small text-body-secondary">${escapeHtml(user.username)} · ${escapeHtml(signIn)} · last sign-in ${escapeHtml(relativeTime(user.last_login_at))}</div>
                     ${hardcover}
                   </td>
@@ -1480,10 +1480,190 @@
         });
     }
 
+    // ------------------------------------------------------------------ profile & preferences
+    const signedIn = authEnabled && !!account && !account.guest;
+    let profile = account ? { ...account } : null;
+
+    async function profileApi(method, body) {
+        const data = await api('/api/account/profile', { method, body });
+        profile = data.account || profile;
+        return profile;
+    }
+
+    function renderAvatar() {
+        const preview = $('profile-avatar-preview');
+        const url = profile?.avatar_url || '';
+        if (preview) {
+            preview.style.backgroundImage = url ? `url("${url}")` : '';
+            preview.textContent = url ? '' : (profile?.display_name || profile?.username || '?').trim().charAt(0).toUpperCase();
+        }
+        $('profile-avatar-remove')?.classList.toggle('d-none', !url);
+        // The account menu button: the picture, or the person icon.
+        const button = document.querySelector('#account-menu .account-menu-button');
+        if (!button) return;
+        button.querySelector('#account-menu-avatar, #account-menu-avatar-icon')?.remove();
+        const el = document.createElement(url ? 'img' : 'i');
+        if (url) {
+            el.src = url;
+            el.alt = '';
+            el.className = 'account-avatar me-1';
+            el.id = 'account-menu-avatar';
+        } else {
+            el.className = 'bi bi-person-circle me-1';
+            el.id = 'account-menu-avatar-icon';
+        }
+        button.prepend(el);
+    }
+
+    // Crop to the middle square and shrink to 256px in the browser: small uploads,
+    // and re-encoding drops photo metadata such as GPS location.
+    async function squareAvatar(file) {
+        const SIZE = 256;
+        let source;
+        try {
+            source = await createImageBitmap(file);
+        } catch (error) {
+            source = await new Promise((resolve, reject) => {
+                const img = new Image();
+                img.onload = () => resolve(img);
+                img.onerror = () => reject(new Error("That file isn't a picture this browser can open."));
+                img.src = URL.createObjectURL(file);
+            });
+        }
+        const width = source.width || source.naturalWidth;
+        const height = source.height || source.naturalHeight;
+        const side = Math.min(width, height);
+        const canvas = document.createElement('canvas');
+        canvas.width = SIZE;
+        canvas.height = SIZE;
+        const ctx = canvas.getContext('2d');
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(source, (width - side) / 2, (height - side) / 2, side, side, 0, 0, SIZE, SIZE);
+        const encode = (type, quality) => new Promise((resolve) => canvas.toBlob(resolve, type, quality));
+        let blob = await encode('image/webp', 0.85);
+        if (!blob || blob.type !== 'image/webp') blob = await encode('image/jpeg', 0.88);  // Safari can't write WebP
+        if (!blob) throw new Error("Couldn't prepare that picture.");
+        return blob;
+    }
+
+    function initProfile() {
+        if (!signedIn) return;
+        const errorEl = $('profile-error');
+        renderAvatar();
+
+        $('profile-avatar-input')?.addEventListener('change', async (event) => {
+            const file = event.target.files?.[0];
+            event.target.value = '';
+            if (!file) return;
+            const choose = $('profile-avatar-choose');
+            choose?.classList.add('disabled');
+            showError(errorEl, '');
+            try {
+                const blob = await squareAvatar(file);
+                const form = new FormData();
+                form.append('avatar', blob, blob.type === 'image/webp' ? 'avatar.webp' : 'avatar.jpg');
+                const response = await fetch(`${BASE}/api/account/avatar`, {
+                    method: 'POST', body: form, headers: { Accept: 'application/json' },
+                });
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok) throw new Error(data.message || data.error || `Upload failed (${response.status})`);
+                profile = data.account || profile;
+                renderAvatar();
+                toast('Profile picture updated.', 'success');
+            } catch (error) {
+                showError(errorEl, error.message);
+            } finally {
+                choose?.classList.remove('disabled');
+            }
+        });
+
+        $('profile-avatar-remove')?.addEventListener('click', async (event) => {
+            const button = event.currentTarget;
+            setBusy(button, true);
+            try {
+                const data = await api('/api/account/avatar', { method: 'DELETE' });
+                profile = data.account || profile;
+                renderAvatar();
+            } catch (error) {
+                showError(errorEl, error.message);
+            } finally {
+                setBusy(button, false);
+            }
+        });
+
+        $('profile-name-form')?.addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const submit = event.currentTarget.querySelector('button[type="submit"]');
+            setBusy(submit, true);
+            showError(errorEl, '');
+            try {
+                await profileApi('PATCH', { display_name: $('profile-display-name').value });
+                const name = profile.display_name || profile.username;
+                const label = $('account-menu-name');
+                if (label) label.textContent = name;
+                renderAvatar();
+                toast('Display name saved.', 'success');
+            } catch (error) {
+                showError(errorEl, error.message);
+            } finally {
+                setBusy(submit, false);
+            }
+        });
+
+        // Theme: the same choice as the floating theme button, saved to the profile.
+        const syncThemeRadios = (theme) => {
+            const radio = $(`profile-theme-${theme}`);
+            if (radio) radio.checked = true;
+        };
+        syncThemeRadios(window.MouseSearchTheme?.get() || 'auto');
+        document.querySelectorAll('input[name="profile-theme"]').forEach((radio) => {
+            radio.addEventListener('change', () => {
+                if (radio.checked) window.MouseSearchTheme?.set(radio.value);
+            });
+        });
+        window.addEventListener('mousesearch:theme-change', async (event) => {
+            const theme = event.detail?.theme;
+            syncThemeRadios(theme);
+            try {
+                await profileApi('PATCH', { theme });
+            } catch (error) {
+                toast(`Couldn't save your theme: ${error.message}`, 'warning');
+            }
+        });
+
+        $('profile-haptics')?.addEventListener('change', async (event) => {
+            const enabled = event.currentTarget.checked;
+            window.HAPTICS_ENABLED = enabled;
+            if (typeof window.setHapticsEnabled === 'function') window.setHapticsEnabled(enabled);
+            if (enabled && typeof window.triggerHaptic === 'function') window.triggerHaptic('light');
+            try {
+                await profileApi('PATCH', { haptics: enabled });
+            } catch (error) {
+                showError(errorEl, error.message);
+            }
+        });
+
+        $('profile-make-default')?.addEventListener('click', async (event) => {
+            const button = event.currentTarget;
+            if (!window.confirm('Make your sort order, result card details, default search filters and haptics setting '
+                + 'the default for everyone who hasn\'t chosen their own (new users and guests too)?')) return;
+            setBusy(button, true);
+            try {
+                const data = await api('/api/account/prefs/default', { method: 'POST' });
+                toast(data.message, 'success');
+            } catch (error) {
+                showError(errorEl, error.message);
+            } finally {
+                setBusy(button, false);
+            }
+        });
+    }
+
     window.MouseSearchRequests = { offerRequest, refresh: refreshRequests };
 
     document.addEventListener('DOMContentLoaded', () => {
         initAccountMenu();
+        initProfile();
         initSecurity();
         showNotice();
         initHardcoverLink();

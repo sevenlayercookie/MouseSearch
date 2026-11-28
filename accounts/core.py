@@ -129,6 +129,10 @@ ENDPOINT_CAPABILITIES: dict[str, str] = {
     "update_default_search_filters": CAP_BROWSE,
     # The account's own profile.
     "accounts.change_password": CAP_ACCOUNT,
+    "accounts.update_profile": CAP_ACCOUNT,
+    "accounts.upload_avatar": CAP_ACCOUNT,
+    "accounts.delete_avatar": CAP_ACCOUNT,
+    "accounts.user_avatar": CAP_ACCOUNT,  # the route allows only your own unless you're an administrator
     "accounts.my_sessions": CAP_ACCOUNT,
     "accounts.revoke_my_sessions": CAP_ACCOUNT,
     "accounts.my_sign_in_methods": CAP_ACCOUNT,
@@ -506,7 +510,17 @@ def client_account_payload(account: dict | None) -> dict | None:
         "has_password": bool(account.get("has_password")),
         "hardcover_linked": bool(account.get("hardcover_token")),
         "hardcover_username": account.get("hardcover_username") or "",
+        "avatar_url": avatar_url(account),
+        "theme": str((account.get("prefs") or {}).get("THEME") or ""),
     }
+
+
+def avatar_url(user: dict | None) -> str:
+    """Where the browser loads this user's profile picture ("" for none)."""
+    if not user or not user.get("id") or not user.get("avatar_version"):
+        return ""
+    root = request.root_path if has_request_context() else ""
+    return f"{root}/api/users/{int(user['id'])}/avatar?v={quote(str(user['avatar_version']))}"
 
 
 # --------------------------------------------------------------------------- sign in / out

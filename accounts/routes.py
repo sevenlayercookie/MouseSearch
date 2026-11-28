@@ -190,6 +190,88 @@ async def me():
     })
 
 
+# --------------------------------------------------------------------------- profile (signed-in user)
+THEMES = ("light", "dark", "auto")
+
+
+@accounts_bp.route("/api/account/profile", methods=["PATCH"])
+async def update_profile():
+    """The signed-in person's own name and appearance choices."""
+    account = core.current_account()
+    data = await _json_body()
+    try:
+        if "display_name" in data:
+            store.update_user(account["id"], {"display_name": data["display_name"]})
+        prefs = {}
+        if "theme" in data:
+            theme = str(data["theme"] or "").strip().lower()
+            if theme and theme not in THEMES:
+                return _error("Theme must be light, dark or auto.")
+            prefs["THEME"] = theme or None
+        if "haptics" in data:
+            prefs["HAPTICS_ENABLED"] = None if data["haptics"] is None else bool(data["haptics"])
+        if prefs:
+            store.update_prefs(account["id"], prefs)
+    except store.AccountError as exc:
+        return _error(str(exc))
+    return jsonify({"status": "success", "account": core.client_account_payload(store.get_user(account["id"]))})
+
+
+@accounts_bp.route("/api/account/avatar", methods=["POST"])
+async def upload_avatar():
+    """A new profile picture: the browser crops and shrinks it, the server checks it is a small image."""
+    account = core.current_account()
+    if (request.content_length or 0) > store.AVATAR_MAX_BYTES + 64 * 1024:
+        return _error("That picture is too large (512 KB at most).", 413)
+    files = await request.files
+    upload = files.get("avatar")
+    if upload is None:
+        return _error("Choose a picture.")
+    data = upload.read(store.AVATAR_MAX_BYTES + 1)
+    try:
+        store.set_avatar(account["id"], data)
+    except store.AccountError as exc:
+        return _error(str(exc))
+    return jsonify({"status": "success", "account": core.client_account_payload(store.get_user(account["id"]))})
+
+
+@accounts_bp.route("/api/account/avatar", methods=["DELETE"])
+async def delete_avatar():
+    account = core.current_account()
+    store.delete_avatar(account["id"])
+    return jsonify({"status": "success", "account": core.client_account_payload(store.get_user(account["id"]))})
+
+
+@accounts_bp.route("/api/users/<int:user_id>/avatar", methods=["GET"])
+async def user_avatar(user_id: int):
+    """A profile picture: your own, or anyone's for administrators."""
+    account = core.current_account()
+    if account.get("id") != user_id and not core.is_admin():
+        return _error("Not found.", 404)
+    avatar = store.get_avatar(user_id)
+    if avatar is None:
+        return _error("Not found.", 404)
+    content_type, data, _updated = avatar
+    response = await current_app.make_response(data)
+    response.headers["Content-Type"] = content_type
+    # Only ever an image: never sniffed or run as anything else.
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
+    response.headers["Content-Disposition"] = "inline; filename=avatar"
+    # The URL carries the version (?v=), so it can be cached until the picture changes.
+    response.headers["Cache-Control"] = "private, max-age=31536000, immutable" if request.args.get("v") else "private, no-cache"
+    return response
+
+
+@accounts_bp.route("/api/users/<int:user_id>/avatar", methods=["DELETE"])
+async def remove_user_avatar(user_id: int):
+    """Administrators can remove anyone's picture."""
+    if store.get_user(user_id) is None:
+        return _error("User not found.", 404)
+    store.delete_avatar(user_id)
+    return jsonify({"status": "success", "message": "Picture removed."})
+
+
 @accounts_bp.route("/api/account/password", methods=["POST"])
 async def change_password():
     account = core.current_account()
@@ -256,6 +338,7 @@ def _user_payload(user: dict) -> dict:
     payload = store.public_user(user)
     payload["identities"] = user.get("identities", [])
     payload["active_sessions"] = user.get("active_sessions", 0)
+    payload["avatar_url"] = core.avatar_url(user)
     return payload
 
 

@@ -7,8 +7,29 @@
 (() => {
   'use strict'
 
-  const getStoredTheme = () => localStorage.getItem('theme')
-  const setStoredTheme = theme => localStorage.setItem('theme', theme)
+  // MouseSearch: a signed-in person's theme comes with the page and follows them
+  // between browsers; changing it tells accounts.js to save it to their profile.
+  let accountTheme = document.querySelector('meta[name="mousesearch-theme"]')?.content || ''
+  const readLocal = () => { try { return localStorage.getItem('theme') } catch (_) { return null } }
+  const getStoredTheme = () => accountTheme || readLocal()
+  const setStoredTheme = theme => {
+    try { localStorage.setItem('theme', theme) } catch (_) { /* private mode */ }
+    if (accountTheme !== theme) {
+      accountTheme = theme
+      window.dispatchEvent(new CustomEvent('mousesearch:theme-change', { detail: { theme } }))
+    }
+  }
+  if (accountTheme) {
+    try { localStorage.setItem('theme', accountTheme) } catch (_) { /* private mode */ }
+  }
+  window.MouseSearchTheme = {
+    get: () => getStoredTheme() || 'auto',
+    set: theme => {
+      setStoredTheme(theme)
+      setTheme(theme)
+      showActiveTheme(theme)
+    },
+  }
 
   const getPreferredTheme = () => {
     const storedTheme = getStoredTheme()

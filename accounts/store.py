@@ -151,6 +151,12 @@ def _get_conn() -> sqlite3.Connection:
                 last_used_at TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_passkeys_user ON passkeys(user_id);
+            CREATE TABLE IF NOT EXISTS avatars (
+                user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                content_type TEXT NOT NULL,
+                data BLOB NOT NULL,
+                updated_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS signin_links (
                 token_hash TEXT PRIMARY KEY,
                 user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -174,6 +180,8 @@ ADDED_COLUMNS = {
         "hardcover_username": "TEXT NOT NULL DEFAULT ''",
         # Random WebAuthn user handle (base64url); never the numeric id.
         "webauthn_handle": "TEXT",
+        # Profile picture version (a hash of the image, for cache-busting URLs); NULL = none.
+        "avatar_version": "TEXT",
     },
     "user_identities": {
         # What to show for a linked sign-in, e.g. the provider's email address.
@@ -275,6 +283,7 @@ def public_user(user: dict | None) -> dict | None:
         "passkey_count": user.get("passkey_count", 0),
         "hardcover_linked": bool(user.get("hardcover_token")),
         "hardcover_username": user.get("hardcover_username") or "",
+        "avatar_version": user.get("avatar_version") or None,
     }
 
 
@@ -500,6 +509,69 @@ def update_prefs(user_id, changes: dict) -> dict:
         conn.execute("UPDATE users SET prefs = ? WHERE id = ?", (json.dumps(prefs), user["id"]))
         conn.commit()
         return prefs
+
+
+# --------------------------------------------------------------------------- profile pictures
+AVATAR_TYPES = ("image/png", "image/jpeg", "image/webp")
+AVATAR_MAX_BYTES = 512 * 1024
+
+
+def avatar_type(data: bytes) -> str | None:
+    """The image type of ``data`` from its signature, if it is one MouseSearch accepts."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def set_avatar(user_id, data: bytes) -> str:
+    """Store ``data`` as this user's picture; returns its version (a hash of the image)."""
+    if not data:
+        raise AccountError("Choose a picture.")
+    if len(data) > AVATAR_MAX_BYTES:
+        raise AccountError("That picture is too large (512 KB at most).")
+    content_type = avatar_type(data)
+    if content_type is None:
+        raise AccountError("Use a PNG, JPEG or WebP picture.")
+    now = utc_now_iso()
+    version = hashlib.sha256(data).hexdigest()[:16]
+    with _lock:
+        conn = _get_conn()
+        if conn.execute("SELECT 1 FROM users WHERE id = ?", (int(user_id),)).fetchone() is None:
+            raise AccountError("User not found.")
+        conn.execute(
+            "INSERT INTO avatars (user_id, content_type, data, updated_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(user_id) DO UPDATE SET content_type = excluded.content_type, data = excluded.data, "
+            "updated_at = excluded.updated_at",
+            (int(user_id), content_type, sqlite3.Binary(data), now),
+        )
+        conn.execute("UPDATE users SET avatar_version = ? WHERE id = ?", (version, int(user_id)))
+        conn.commit()
+    return version
+
+
+def get_avatar(user_id) -> tuple[str, bytes, str] | None:
+    """``(content_type, data, updated_at)`` for this user's picture, or ``None``."""
+    try:
+        user_id = int(user_id)
+    except (TypeError, ValueError):
+        return None
+    with _lock:
+        row = _get_conn().execute(
+            "SELECT content_type, data, updated_at FROM avatars WHERE user_id = ?", (user_id,)
+        ).fetchone()
+    return (row["content_type"], bytes(row["data"]), row["updated_at"]) if row else None
+
+
+def delete_avatar(user_id) -> None:
+    with _lock:
+        conn = _get_conn()
+        conn.execute("DELETE FROM avatars WHERE user_id = ?", (int(user_id),))
+        conn.execute("UPDATE users SET avatar_version = NULL WHERE id = ?", (int(user_id),))
+        conn.commit()
 
 
 # --------------------------------------------------------------------------- identities
