@@ -5258,10 +5258,13 @@ def default_client_category(main_cat) -> str:
     return str(app.config.get("TORRENT_CLIENT_CATEGORY") or "").strip()
 
 
-async def download_requested_torrent(item: dict, *, approver: dict, use_personal_freeleech: bool, category: str):
+async def download_requested_torrent(item: dict, *, approver: dict, use_personal_freeleech: bool, category: str,
+                                     custom_relative_path: str = "", custom_destination_path: str = ""):
     """Approving a book request: download it as the approving administrator would.
 
     ``category`` is the administrator's choice; blank means the default for the book's type.
+    ``custom_relative_path`` and ``custom_destination_path`` come from the Confirm Download
+    dialog, as for an administrator's own download; blank means the configured defaults.
     """
     torrent = await lookup_mam_torrent(item["torrent_id"]) or dict(item.get("payload") or {})
     if not torrent.get("download_link"):
@@ -5272,6 +5275,10 @@ async def download_requested_torrent(item: dict, *, approver: dict, use_personal
     payload["added_by"] = item.get("username") or ""
     payload["approved_by"] = approver.get("username") or ""
     payload["category"] = str(category or "").strip()[:200] or default_client_category(item.get("main_cat"))
+    if str(custom_relative_path or "").strip():
+        payload["custom_relative_path"] = str(custom_relative_path).strip()
+    if str(custom_destination_path or "").strip():
+        payload["custom_destination_path"] = str(custom_destination_path).strip()
     return await add_torrent_to_client(payload)
 
 

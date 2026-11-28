@@ -700,6 +700,62 @@
         }
     }
 
+    // Approving shows the usual Confirm Download dialog (destination, path, wedge)
+    // for the requested book; confirming it approves the request with those choices.
+    function confirmApproval(id, withWedge, button) {
+        const item = requestsCache.find((r) => String(r.id) === String(id));
+        const picker = $(`request-category-${id}`);
+        const details = item?.details || {};
+        const seriesInfo = details.series_info && typeof details.series_info === 'object'
+            ? JSON.stringify(details.series_info) : (details.series_info || '');
+        const downloadData = {
+            id: item?.torrent_id || '',
+            title: item?.title || 'Unknown',
+            author: item?.author || 'Unknown',
+            narrator: item?.narrator || '',
+            size: item?.size || '',
+            main_cat: item?.main_cat || '',
+            series_info: seriesInfo,
+            catname: details.catname || '',
+            filetype: details.filetype || '',
+            category: picker ? picker.value : '',
+            free: details.free ?? (item?.is_free ? 1 : 0),
+            vip_freeleech: details.vip_freeleech ?? 0,
+            personal_freeleech: details.personal_freeleech ?? 0,
+            fl_vip: details.fl_vip ?? 0,
+            use_personal_freeleech: withWedge,
+        };
+        const approve = async (data) => {
+            setBusy(button, true);
+            try {
+                const result = await api(`/api/requests/${id}/approve`, {
+                    method: 'POST',
+                    body: {
+                        category: data.category || '',
+                        use_personal_freeleech: !!data.use_personal_freeleech,
+                        custom_relative_path: data.custom_relative_path || '',
+                        custom_destination_path: data.custom_destination_path || '',
+                    },
+                });
+                toast(result.message, 'success');
+            } catch (error) {
+                toast(error.message, 'danger');
+            } finally {
+                setBusy(button, false);
+                refreshRequests();
+            }
+        };
+        if (!item || !window.MouseSearchDownloads?.confirm) {
+            approve(downloadData);
+            return;
+        }
+        window.MouseSearchDownloads.confirm(downloadData, null, {
+            onConfirm: approve,
+            title: 'Approve request',
+            confirmLabel: '<i class="bi bi-check-lg"></i> Approve &amp; download',
+        });
+    }
+
     async function handleRequestAction(button) {
         const id = button.dataset.id;
         const action = button.dataset.requestAction;
@@ -716,10 +772,8 @@
             if (reply === null) return;
             body.note = reply;
         } else if (action === 'approve' || action === 'approve-wedge') {
-            path = `/api/requests/${id}/approve`;
-            body.use_personal_freeleech = action === 'approve-wedge';
-            const picker = $(`request-category-${id}`);
-            if (picker) body.category = picker.value;
+            confirmApproval(id, action === 'approve-wedge', button);
+            return;
         } else if (action === 'reject') {
             const note = window.prompt('Reason for declining (optional, shown to the requester):', '');
             if (note === null) return;

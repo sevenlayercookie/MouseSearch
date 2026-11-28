@@ -6757,6 +6757,9 @@ document.addEventListener("DOMContentLoaded", async function () {
     // Download Confirmation & Modal Variables
     let pendingDownloadData = null;
     let pendingButton = null;
+    // Set when something other than a plain download opened the dialog (approving a
+    // book request); called with the download data instead of sending it to /client/add.
+    let pendingConfirmAction = null;
     const confirmModalEl = document.getElementById('downloadConfirmModal');
     const confirmModal = confirmModalEl ? new bootstrap.Modal(confirmModalEl) : null;
     const confirmInput = document.getElementById('confirm-path-input');
@@ -8362,9 +8365,6 @@ document.addEventListener("DOMContentLoaded", async function () {
  */
     function initiateDownloadFlow(button, resultItem) {
         const rawSeries = button.dataset.seriesInfo;
-        const primarySeries = getPrimarySeriesInfo(rawSeries);
-        const seriesName = primarySeries?.name || null;
-        const seriesNumber = primarySeries?.number || "";
 
         // 1. Construct the download payload from the button's data attributes
         const downloadData = {
@@ -8392,6 +8392,26 @@ document.addEventListener("DOMContentLoaded", async function () {
             use_personal_freeleech: false,
         };
 
+        openDownloadConfirm(downloadData, button);
+    }
+
+    const confirmModalTitle = confirmModalEl?.querySelector('.modal-title');
+    const confirmDownloadBtn = document.getElementById('confirm-download-btn');
+    const confirmDefaults = {
+        title: confirmModalTitle?.innerHTML || 'Confirm Download',
+        button: confirmDownloadBtn?.innerHTML || 'Start Download',
+    };
+
+    /**
+     * Shows the Confirm Download dialog (destination, path template, wedge) for ``downloadData``.
+     * Options: ``onConfirm(data)`` replaces sending it to /client/add (used to approve a
+     * book request); ``title`` and ``confirmLabel`` relabel the dialog for that.
+     */
+    function openDownloadConfirm(downloadData, button, options = {}) {
+        const seriesInfo = getPrimarySeriesInfo(downloadData.series_info);
+        const seriesName = seriesInfo?.name || null;
+        const seriesNumber = seriesInfo?.number || "";
+
         // If we've applied a wedge in this session, prefer that state.
         if (downloadData.id && window.appliedPersonalFreeleechIds?.has(String(downloadData.id))) {
             downloadData.personal_freeleech = 1;
@@ -8403,72 +8423,83 @@ document.addEventListener("DOMContentLoaded", async function () {
         // Save data to global vars for the "Confirm" button to use later
         pendingDownloadData = downloadData;
         pendingButton = button;
+        pendingConfirmAction = options.onConfirm || null;
 
-        if (confirmModal) {
-            if (autoOrganizeSection) {
-                autoOrganizeSection.classList.toggle('d-none', !autoOrganizeEnabled);
-            }
-            if (confirmDownloadOnly) {
-                confirmDownloadOnly.classList.toggle('d-none', autoOrganizeEnabled);
-            }
-
-            if (autoOrganizeEnabled) {
-                // --- Auto-Organize Logic (Populate Confirm Modal) ---
-                const authorValues = Object.fromEntries(
-                    Object.entries(authorTokenValues(downloadData.author))
-                        .map(([key, value]) => [key, value ? sanitizeFilename(value) : ''])
-                );
-                const cleanTitle = sanitizeFilename(downloadData.title);
-                const cleanSeries = seriesName ? sanitizeFilename(seriesName) : "";
-                const cleanSeriesNumber = seriesNumber ? sanitizeFilename(seriesNumber) : "";
-                const categoryOverride = getCategoryOverride(downloadData.main_cat);
-                const { category, genre } = splitCatname(downloadData.catname, downloadData.main_cat);
-                const cleanGenre = genre ? sanitizeFilename(genre) : "";
-                const cleanCategory = category ? sanitizeFilename(category) : "";
-                const formatToken = formatFileTypeToken(downloadData.filetype);
-                const cleanFormat = formatToken ? sanitizeFilename(formatToken) : "";
-                syncConfirmDestinationOptions(downloadData.main_cat, true);
-
-                // Seed the tag builder with this torrent's values, then apply the
-                // configured template. Editing either field from here is up to the user.
-                confirmTokenValues = {
-                    ...authorValues,
-                    narrator: downloadData.narrator ? sanitizeFilename(downloadData.narrator) : "",
-                    series: cleanSeries,
-                    seriesNumber: cleanSeriesNumber,
-                    title: cleanTitle,
-                    genre: cleanGenre,
-                    format: cleanFormat,
-                    category: cleanCategory,
-                    year: downloadData.year
-                };
-                // Category override template beats the global default.
-                confirmDefaultTemplate = normalizeRelPathTemplate(
-                    categoryOverride?.rel_path_template || getRelPathTemplateValue()
-                );
-                if (confirmTemplateInput) {
-                    confirmTemplateInput.value = confirmDefaultTemplate;
-                }
-                applyConfirmTemplate();
-            } else {
-                confirmTokenValues = {};
-                confirmDefaultTemplate = '';
-                if (confirmTemplateInput) confirmTemplateInput.value = '';
-                if (confirmInput) confirmInput.value = '';
-                syncConfirmDestinationOptions('', false);
-                updateConfirmPathPreview();
-                confirmTemplateEditor?.refresh();
-            }
-
-            // Sync Freeleech UI
-            updateConfirmModalFreeleechUI();
-
-            confirmModal.show();
-        } else {
+        if (!confirmModal) {
             // --- Direct Download (No Confirm Modal) ---
-            performDownload(downloadData, button);
+            if (pendingConfirmAction) {
+                const action = pendingConfirmAction;
+                pendingConfirmAction = null;
+                action(downloadData);
+            } else {
+                performDownload(downloadData, button);
+            }
+            return;
         }
+        if (confirmModalTitle) confirmModalTitle.innerHTML = options.title || confirmDefaults.title;
+        if (confirmDownloadBtn) confirmDownloadBtn.innerHTML = options.confirmLabel || confirmDefaults.button;
+
+        if (autoOrganizeSection) {
+            autoOrganizeSection.classList.toggle('d-none', !autoOrganizeEnabled);
+        }
+        if (confirmDownloadOnly) {
+            confirmDownloadOnly.classList.toggle('d-none', autoOrganizeEnabled);
+        }
+
+        if (autoOrganizeEnabled) {
+            // --- Auto-Organize Logic (Populate Confirm Modal) ---
+            const authorValues = Object.fromEntries(
+                Object.entries(authorTokenValues(downloadData.author))
+                    .map(([key, value]) => [key, value ? sanitizeFilename(value) : ''])
+            );
+            const cleanTitle = sanitizeFilename(downloadData.title);
+            const cleanSeries = seriesName ? sanitizeFilename(seriesName) : "";
+            const cleanSeriesNumber = seriesNumber ? sanitizeFilename(seriesNumber) : "";
+            const categoryOverride = getCategoryOverride(downloadData.main_cat);
+            const { category, genre } = splitCatname(downloadData.catname, downloadData.main_cat);
+            const cleanGenre = genre ? sanitizeFilename(genre) : "";
+            const cleanCategory = category ? sanitizeFilename(category) : "";
+            const formatToken = formatFileTypeToken(downloadData.filetype);
+            const cleanFormat = formatToken ? sanitizeFilename(formatToken) : "";
+            syncConfirmDestinationOptions(downloadData.main_cat, true);
+
+            // Seed the tag builder with this torrent's values, then apply the
+            // configured template. Editing either field from here is up to the user.
+            confirmTokenValues = {
+                ...authorValues,
+                narrator: downloadData.narrator ? sanitizeFilename(downloadData.narrator) : "",
+                series: cleanSeries,
+                seriesNumber: cleanSeriesNumber,
+                title: cleanTitle,
+                genre: cleanGenre,
+                format: cleanFormat,
+                category: cleanCategory,
+                year: downloadData.year
+            };
+            // Category override template beats the global default.
+            confirmDefaultTemplate = normalizeRelPathTemplate(
+                categoryOverride?.rel_path_template || getRelPathTemplateValue()
+            );
+            if (confirmTemplateInput) {
+                confirmTemplateInput.value = confirmDefaultTemplate;
+            }
+            applyConfirmTemplate();
+        } else {
+            confirmTokenValues = {};
+            confirmDefaultTemplate = '';
+            if (confirmTemplateInput) confirmTemplateInput.value = '';
+            if (confirmInput) confirmInput.value = '';
+            syncConfirmDestinationOptions('', false);
+            updateConfirmPathPreview();
+            confirmTemplateEditor?.refresh();
+        }
+
+        // Sync Freeleech UI
+        updateConfirmModalFreeleechUI();
+
+        confirmModal.show();
     }
+    window.MouseSearchDownloads = { confirm: openDownloadConfirm };
 
     // ============================================================
     //  MODAL RENDERING LOGIC
@@ -8828,6 +8859,12 @@ document.addEventListener("DOMContentLoaded", async function () {
             delete pendingDownloadData.custom_destination_path;
         }
         confirmModal.hide();
+        if (pendingConfirmAction) {
+            const action = pendingConfirmAction;
+            pendingConfirmAction = null;
+            action(pendingDownloadData);
+            return;
+        }
         performDownload(pendingDownloadData, pendingButton);
     });
 

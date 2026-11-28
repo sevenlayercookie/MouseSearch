@@ -570,6 +570,30 @@ class BookRequestTests(AppAuthTestCase):
         await admin.post(f"/api/requests/{second['id']}/approve", json={"category": "kids"}, headers=SAME_ORIGIN)
         self.assertEqual(self.add_mock.await_args.args[0]["category"], "kids")
 
+    async def test_approval_uses_paths_from_the_confirm_dialog(self):
+        admin = await self.sign_in("admin", self.app.test_client())
+        first = await self.create()
+        # The dialog needs the book's series, genre and freeleech flags; only administrators get them.
+        listed = (await (await admin.get("/api/requests?status=pending")).get_json())["requests"]
+        self.assertTrue(listed[0]["details"]["catname"])
+        self.assertIn("free", listed[0]["details"])
+        mine = (await (await self.kid_client.get("/api/requests")).get_json())["requests"]
+        self.assertNotIn("details", mine[0])
+        await admin.post(f"/api/requests/{first['id']}/approve", json={
+            "custom_relative_path": "Some Author/Free Book", "custom_destination_path": "/books/kids",
+        }, headers=SAME_ORIGIN)
+        payload = self.add_mock.await_args.args[0]
+        self.assertEqual(payload["custom_relative_path"], "Some Author/Free Book")
+        self.assertEqual(payload["custom_destination_path"], "/books/kids")
+
+        # Without them, the configured destination and template apply as before.
+        store.update_request(first["id"], status="cancelled")
+        second = await self.create()
+        await admin.post(f"/api/requests/{second['id']}/approve", json={}, headers=SAME_ORIGIN)
+        payload = self.add_mock.await_args.args[0]
+        self.assertNotIn("custom_relative_path", payload)
+        self.assertNotIn("custom_destination_path", payload)
+
     async def test_failed_download_leaves_request_pending(self):
         item = await self.create()
         self.add_mock.return_value = ({"status": "insufficient_buffer", "message": "Insufficient buffer"}, 400)

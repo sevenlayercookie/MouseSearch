@@ -56,6 +56,11 @@ def public_request(item: dict, *, for_admin: bool) -> dict:
         )
     }
     account = core.current_account()
+    if for_admin:
+        # What the Confirm Download dialog needs to build a path and show freeleech status.
+        stored = item.get("payload") or {}
+        payload["details"] = {key: stored.get(key) for key in (
+            "series_info", "catname", "filetype", "free", "personal_freeleech", "fl_vip", "vip_freeleech")}
     payload["mine"] = (core.is_guest(account) or item.get("user_id") is not None) and item.get("user_id") == account.get("id")
     if not for_admin:
         payload.pop("decided_by", None)
@@ -207,6 +212,9 @@ async def approve_request(request_id: int):
                 approver=account,
                 use_personal_freeleech=bool(data.get("use_personal_freeleech")),
                 category=str(data.get("category") or ""),
+                # Chosen in the Confirm Download dialog; blank means the usual destination and template.
+                custom_relative_path=str(data.get("custom_relative_path") or ""),
+                custom_destination_path=str(data.get("custom_destination_path") or ""),
             )
             if status_code != 200 or not result.get("message"):
                 message = result.get("message") or result.get("error") or "The torrent client refused the download."
