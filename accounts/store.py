@@ -34,7 +34,10 @@ USERNAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@+-]{0,63}$")
 MIN_PASSWORD_LENGTH = 8
 MAX_PASSWORD_LENGTH = 1024
 SESSION_TOUCH_INTERVAL_SECONDS = 300
-REQUEST_STATUSES = ("pending", "approved", "rejected", "cancelled", "failed")
+REQUEST_STATUSES = ("pending", "approved", "rejected", "cancelled", "failed", "resolved")
+# A "request" asks for a book; a "problem" reports something wrong with one
+# (wrong book, missing chapters, bad audio) so the administrator can replace it.
+REQUEST_KINDS = ("request", "problem")
 OPEN_REQUEST_STATUSES = ("pending",)
 
 _lock = threading.RLock()
@@ -175,6 +178,9 @@ ADDED_COLUMNS = {
     "user_identities": {
         # What to show for a linked sign-in, e.g. the provider's email address.
         "label": "TEXT NOT NULL DEFAULT ''",
+    },
+    "book_requests": {
+        "kind": "TEXT NOT NULL DEFAULT 'request'",
     },
 }
 
@@ -832,8 +838,8 @@ def _request_from_row(row: sqlite3.Row | None) -> dict | None:
     return item
 
 
-def create_request(user: dict, torrent: dict, *, note: str = "") -> dict:
-    """Record a request for ``torrent`` (a server-verified MAM result) by ``user``.
+def create_request(user: dict, torrent: dict, *, note: str = "", kind: str = "request") -> dict:
+    """Record a request (or problem report) for ``torrent`` (a server-verified MAM result) by ``user``.
 
     A user asking twice for the same torrent while it is still pending gets
     their existing request back instead of a duplicate.
@@ -841,7 +847,9 @@ def create_request(user: dict, torrent: dict, *, note: str = "") -> dict:
     torrent_id = str(torrent.get("id") or "").strip()
     if not torrent_id.isdigit():
         raise AccountError("A request needs a MyAnonaMouse torrent id.")
-    existing = find_open_request(user["id"], torrent_id)
+    if kind not in REQUEST_KINDS:
+        raise AccountError("Unknown kind of request.")
+    existing = find_open_request(user["id"], torrent_id, kind=kind)
     if existing:
         return existing
     now = utc_now_iso()
@@ -849,8 +857,8 @@ def create_request(user: dict, torrent: dict, *, note: str = "") -> dict:
         conn = _get_conn()
         cursor = conn.execute(
             "INSERT INTO book_requests (user_id, username, torrent_id, title, author, narrator, size, main_cat, "
-            "is_free, payload, note, status, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
+            "is_free, payload, note, kind, status, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
             (
                 user["id"],
                 user["username"],
@@ -863,6 +871,7 @@ def create_request(user: dict, torrent: dict, *, note: str = "") -> dict:
                 1 if torrent.get("is_free") else 0,
                 json.dumps(torrent.get("payload") or {}),
                 str(note or "").strip()[:1000],
+                kind,
                 now,
                 now,
             ),
@@ -881,12 +890,12 @@ def get_request(request_id) -> dict | None:
     return _request_from_row(row)
 
 
-def find_open_request(user_id, torrent_id) -> dict | None:
+def find_open_request(user_id, torrent_id, *, kind: str = "request") -> dict | None:
     with _lock:
         row = _get_conn().execute(
-            "SELECT * FROM book_requests WHERE user_id = ? AND torrent_id = ? AND status = 'pending' "
+            "SELECT * FROM book_requests WHERE user_id = ? AND torrent_id = ? AND kind = ? AND status = 'pending' "
             "ORDER BY id DESC LIMIT 1",
-            (int(user_id), str(torrent_id)),
+            (int(user_id), str(torrent_id), kind),
         ).fetchone()
     return _request_from_row(row)
 

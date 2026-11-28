@@ -359,6 +359,7 @@ If `AUTO_TASK_WEBHOOK_URL` is set, MouseSearch sends webhook notifications for:
 * `auto_organize_on_schedule`
 * `watch_grabbed`
 * `book_request` (someone requested a book; includes `{title}`, `{author}`, `{requested_by}`, `{media_type}` and `{note}`)
+* `book_problem` (someone reported a problem with a book; `{reported_by}` instead of `{requested_by}`)
 
 Set `AUTO_TASK_WEBHOOK_EVENTS` if you only want a subset of those events.
 
@@ -379,12 +380,12 @@ AUTO_TASK_WEBHOOK_PARAMS={"source":"mousesearch","event":"{event}","status":"{st
 AUTO_TASK_WEBHOOK_BODY={"status":"{status}","summary":"{summary}"}
 ```
 
-Example: new book requests to [ntfy](https://ntfy.sh) (the message is the summary, e.g. `Task=Book request. Title=… Requested by=kid`):
+Example: new book requests and problem reports to [ntfy](https://ntfy.sh) (the message is the summary, e.g. `Task=Book request. Title=… Requested by=kid`):
 
 ```env
 AUTO_TASK_WEBHOOK_URL=https://ntfy.sh/my-mousesearch-topic
-AUTO_TASK_WEBHOOK_EVENTS=book_request
-AUTO_TASK_WEBHOOK_BODY={requested_by} requested {title} by {author}
+AUTO_TASK_WEBHOOK_EVENTS=book_request,book_problem
+AUTO_TASK_WEBHOOK_BODY={summary}
 ```
 
 Example: [Gotify](https://gotify.net) (create an application in Gotify for its token):
@@ -631,6 +632,10 @@ Guests search MyAnonaMouse through your account, so only turn this on for a priv
 ### Book requests
 
 Users who can't download a torrent directly see **Request** instead of **Download**. Requests (with an optional note) appear under **Book requests** for administrators, with a badge for pending ones, and can be filtered by type (audiobooks, e-books, …). Click a request's title to open the book's details. Pick the torrent-client category to download it to (it starts at the default for that type of book), then **Approve** sends the torrent to the client through the normal download path, and **Approve with wedge** spends a freeleech wedge on it. To get new requests on your phone (ntfy, Gotify or any webhook), see [Auto-Task Webhook Templates](#auto-task-webhook-templates): requests send the `book_request` event. Requesters are notified live when their request is approved or declined, and **My requests** shows the download's progress. Downloads record who requested and approved them in `database.json`.
+
+### Reporting a problem with a book
+
+If a downloaded book is wrong (the wrong edition, missing chapters, poor audio), anyone who can request books can say so: **Report a problem** in the book's details, or on an approved request under **My requests**. Reports appear in the administrator's **Book requests** list with a red flag. **Mark resolved** closes one, with an optional reply that the reporter sees. Reports also send the `book_problem` webhook event.
 
 ### Passkeys
 

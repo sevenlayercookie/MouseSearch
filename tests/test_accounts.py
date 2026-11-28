@@ -501,6 +501,60 @@ class BookRequestTests(AppAuthTestCase):
         self.assertIn("Type=Audiobook", kwargs["content"])
         self.assertIn("Note=please", kwargs["content"])
 
+    async def report(self, note="Chapters 3-5 are missing", client=None, tid="201"):
+        return await (client or self.kid_client).post(
+            "/api/requests", json={"id": tid, "kind": "problem", "note": note}, headers=SAME_ORIGIN)
+
+    async def test_problem_reports(self):
+        self.assertEqual((await self.report(note="  ")).status_code, 400)
+        with patch.object(app_module, "send_auto_task_webhook_notification", AsyncMock()) as webhook:
+            response = await self.report()
+            for _ in range(20):
+                if webhook.await_count:
+                    break
+                await asyncio.sleep(0.01)
+        self.assertEqual(response.status_code, 201, await response.get_data(as_text=True))
+        report = (await response.get_json())["request"]
+        self.assertEqual(report["kind"], "problem")
+        self.assertEqual(webhook.await_args.args[0], "book_problem")
+        self.assertEqual(webhook.await_args.kwargs["reported_by"], "kid")
+        self.assertEqual((await self.report()).status_code, 200)  # no duplicate while open
+        # A report doesn't stop the same person requesting the book, and vice versa.
+        self.assertEqual((await self.create())["kind"], "request")
+
+        admin = await self.sign_in("admin", self.app.test_client())
+        listing = await (await admin.get("/api/requests?status=pending")).get_json()
+        self.assertEqual(sorted(item["kind"] for item in listing["requests"]), ["problem", "request"])
+        for action in ("approve", "reject"):
+            refused = await admin.post(f"/api/requests/{report['id']}/{action}", json={}, headers=SAME_ORIGIN)
+            self.assertEqual(refused.status_code, 409)
+        self.add_mock.assert_not_awaited()
+        not_kid = await self.kid_client.post(f"/api/requests/{report['id']}/resolve", json={}, headers=SAME_ORIGIN)
+        self.assertEqual(not_kid.status_code, 403)
+        resolved = await admin.post(f"/api/requests/{report['id']}/resolve", json={"note": "Replaced it"}, headers=SAME_ORIGIN)
+        self.assertEqual(resolved.status_code, 200)
+        stored = store.get_request(report["id"])
+        self.assertEqual((stored["status"], stored["decision_note"]), ("resolved", "Replaced it"))
+        self.assertTrue(any(c.kwargs.get("user_ids") == {self.kid["id"]} for c in self.notify.await_args_list))
+        again = await admin.post(f"/api/requests/{report['id']}/resolve", json={}, headers=SAME_ORIGIN)
+        self.assertEqual(again.status_code, 409)
+
+    async def test_only_problem_reports_can_be_resolved(self):
+        item = await self.create()
+        admin = await self.sign_in("admin", self.app.test_client())
+        response = await admin.post(f"/api/requests/{item['id']}/resolve", json={}, headers=SAME_ORIGIN)
+        self.assertEqual(response.status_code, 409)
+
+    async def test_report_on_an_earlier_request_without_a_fresh_search(self):
+        await self.create()
+        # MyAnonaMouse can't confirm the torrent any more: the stored request still names the book.
+        book_requests.configure(lookup_torrent=AsyncMock(return_value=None),
+                                download=app_module.download_requested_torrent, notify=self.notify)
+        response = await self.report()
+        self.assertEqual(response.status_code, 201, await response.get_data(as_text=True))
+        self.assertEqual((await response.get_json())["request"]["title"], "Wanted Book")
+        self.assertEqual((await self.report(tid="999")).status_code, 502)
+
     async def test_approval_category_choice_or_type_default(self):
         self.app.config["TORRENT_CLIENT_CATEGORY"] = "books"
         self.app.config["TYPE_SPECIFIC_TORRENT_CATEGORIES"] = [

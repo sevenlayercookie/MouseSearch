@@ -52,7 +52,7 @@ def public_request(item: dict, *, for_admin: bool) -> dict:
         for key in (
             "id", "username", "torrent_id", "title", "author", "narrator", "size", "main_cat", "is_free",
             "note", "status", "decided_by", "decided_at", "decision_note", "torrent_hash", "created_at",
-            "updated_at",
+            "updated_at", "kind",
         )
     }
     payload["mine"] = item.get("user_id") == core.current_account().get("id")
@@ -98,6 +98,8 @@ async def create_request():
     torrent_id = str(data.get("id") or data.get("torrent_id") or "").strip()
     if not torrent_id.isdigit():
         return _error("Choose a torrent to request.")
+    if data.get("kind") == "problem":
+        return await _report_problem(account, torrent_id, str(data.get("note") or "").strip())
     lookup = _hooks.get("lookup")
     torrent = await lookup(torrent_id) if lookup else None
     if torrent is None:
@@ -116,6 +118,33 @@ async def create_request():
     announce("book_request", item)
     return jsonify({"request": public_request(item, for_admin=False),
                     "message": "Request sent. You'll be notified when it's handled."}), 201
+
+
+async def _report_problem(account: dict, torrent_id: str, note: str):
+    """Someone says a book is wrong (wrong edition, missing chapters, bad audio…)."""
+    if not note:
+        return _error("Say what's wrong with this book, so the administrator knows what to fix.")
+    lookup = _hooks.get("lookup")
+    torrent = await lookup(torrent_id) if lookup else None
+    if torrent is None:
+        # A book they requested earlier: its details were stored with the request.
+        earlier = next((item for item in store.list_requests(user_id=account["id"])
+                        if item["torrent_id"] == torrent_id and item["kind"] == "request"), None)
+        torrent = dict(earlier, id=torrent_id) if earlier else None
+    if torrent is None:
+        return _error("MouseSearch couldn't find that book. Search for it again and retry.", 502)
+    existing = store.find_open_request(account["id"], torrent_id, kind="problem")
+    item = store.create_request(account, {**torrent, "payload": {}}, note=note, kind="problem")
+    if existing:
+        return jsonify({"request": public_request(item, for_admin=False),
+                        "message": "You already reported a problem with this book; it's waiting for the administrator."}), 200
+    current_app.logger.info(f"[REQUESTS] {account['username']} reported a problem with torrent {torrent_id} ('{item['title']}')")
+    await _notify({"event": "book-request", "action": "created", "request_id": item["id"]}, admins=True)
+    await _notify({"event": "toast", "type": "warning",
+                   "message": f"{account['username']} reported a problem with '{item['title']}'."}, admins=True)
+    announce("book_problem", item)
+    return jsonify({"request": public_request(item, for_admin=False),
+                    "message": "Thanks — your administrator will take a look."}), 201
 
 
 def _load_for_change(request_id: int):
@@ -155,6 +184,8 @@ async def approve_request(request_id: int):
                 return error
             if item["status"] != "pending":
                 return _error(f"This request is already {item['status']}.", 409)
+            if item.get("kind") == "problem":
+                return _error("This is a problem report, not a request: mark it resolved instead.", 409)
 
             download = _hooks.get("download")
             if download is None:
@@ -201,6 +232,8 @@ async def reject_request(request_id: int):
     account = core.current_account()
     data = await _json_body()
     note = str(data.get("note") or "").strip()[:1000]
+    if (store.get_request(request_id) or {}).get("kind") == "problem":
+        return _error("This is a problem report, not a request: mark it resolved instead.", 409)
     updated = store.update_request(request_id, expected_status="pending", status="rejected",
                                    decided_by=account["username"], decided_at=store.utc_now_iso(),
                                    decision_note=note)
@@ -216,6 +249,33 @@ async def reject_request(request_id: int):
                       user_ids={updated["user_id"]})
     await _notify({"event": "book-request", "action": "rejected", "request_id": request_id}, admins=True)
     return jsonify({"request": public_request(updated, for_admin=True), "message": "Request declined."})
+
+
+@book_requests_bp.route("/<int:request_id>/resolve", methods=["POST"])
+async def resolve_problem(request_id: int):
+    """Close a problem report, optionally telling the reporter what was done."""
+    account = core.current_account()
+    data = await _json_body()
+    item, error = _load_for_change(request_id)
+    if error:
+        return error
+    if item.get("kind") != "problem":
+        return _error("Only problem reports can be marked resolved.", 409)
+    note = str(data.get("note") or "").strip()[:1000]
+    updated = store.update_request(request_id, expected_status="pending", status="resolved",
+                                   decided_by=account["username"], decided_at=store.utc_now_iso(),
+                                   decision_note=note)
+    if updated is None:
+        return _error(f"This report is already {item['status']}.", 409)
+    if updated.get("user_id"):
+        reply = f": {note}" if note else "."
+        await _notify({"event": "book-request", "action": "resolved", "request_id": request_id},
+                      user_ids={updated["user_id"]})
+        await _notify({"event": "toast", "type": "success",
+                       "message": f"Your report about '{updated['title']}' was resolved{reply}"},
+                      user_ids={updated["user_id"]})
+    await _notify({"event": "book-request", "action": "resolved", "request_id": request_id}, admins=True)
+    return jsonify({"request": public_request(updated, for_admin=True), "message": "Marked resolved."})
 
 
 @book_requests_bp.route("/<int:request_id>", methods=["DELETE"])

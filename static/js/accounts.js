@@ -23,6 +23,11 @@
         freeleech: 'downloads freeleech, requests the rest',
         approval: 'requests everything',
     };
+    const PROBLEM_BADGES = {
+        pending: ['text-bg-danger', 'Problem reported'],
+        resolved: ['text-bg-success', 'Resolved'],
+        cancelled: ['text-bg-light', 'Withdrawn'],
+    };
     const STATUS_BADGES = {
         pending: ['text-bg-warning', 'Waiting for approval'],
         approved: ['text-bg-success', 'Approved'],
@@ -345,14 +350,43 @@
             toast(serverResponse.message, 'warning');
             return;
         }
-        pendingRequest = { downloadData, button };
+        openRequestDialog('request', downloadData, button, (serverResponse && serverResponse.message)
+            || 'An administrator will review your request.');
+    }
+
+    const DIALOG_TEXT = {
+        request: {
+            heading: '<i class="bi bi-inbox me-2"></i>Request this book',
+            label: 'Note for the administrator (optional)',
+            submit: 'Send request',
+        },
+        problem: {
+            heading: '<i class="bi bi-flag me-2"></i>Report a problem',
+            label: "What's wrong? (required)",
+            submit: 'Send report',
+        },
+    };
+
+    function openRequestDialog(kind, downloadData, button, reason) {
+        const text = DIALOG_TEXT[kind];
+        pendingRequest = { kind, downloadData, button };
+        $('requestBookModalLabel').innerHTML = text.heading;
+        $('request-book-note-label').textContent = text.label;
+        $('request-book-submit').textContent = text.submit;
         $('request-book-title').textContent = downloadData.title || 'Unknown title';
         $('request-book-author').textContent = downloadData.author ? `by ${downloadData.author}` : '';
-        $('request-book-reason').textContent = (serverResponse && serverResponse.message)
-            || 'An administrator will review your request.';
+        $('request-book-reason').textContent = reason;
         $('request-book-note').value = '';
+        $('request-book-note').required = kind === 'problem';
         showError($('request-book-error'), '');
         bootstrap.Modal.getOrCreateInstance($('requestBookModal')).show();
+    }
+
+    function offerProblemReport(downloadData) {
+        if (!$('requestBookModal')) return;
+        openRequestDialog('problem', downloadData, null,
+            "Tell your administrator what's wrong, for example the wrong book or edition, missing chapters or poor audio, "
+            + 'so they can find a replacement.');
     }
 
     function requestButtonData(button) {
@@ -407,6 +441,25 @@
             return;
         }
 
+        // Anyone who can request can also report a problem with a book.
+        $('bookDetailsModal')?.addEventListener('shown.bs.modal', () => {
+            const link = $('detail-report-problem');
+            const torrentId = $('bookDetailsModal').dataset.currentTorrentId;
+            if (!link) return;
+            link.classList.toggle('d-none', !torrentId);
+            link.dataset.id = torrentId || '';
+        });
+        $('detail-report-problem')?.addEventListener('click', (event) => {
+            const torrentId = event.currentTarget.dataset.id;
+            if (!torrentId) return;
+            const data = resultData(torrentId) || {};
+            offerProblemReport({
+                id: torrentId,
+                title: data.title || $('detail-title')?.textContent.trim() || '',
+                author: $('detail-authors')?.textContent.trim() || '',
+            });
+        });
+
         // Buttons the server marked "Request" open the request form directly
         // instead of the download confirmation.
         window.addEventListener('click', (event) => {
@@ -440,17 +493,22 @@
         $('request-book-form')?.addEventListener('submit', async (event) => {
             event.preventDefault();
             if (!pendingRequest) return;
+            const { kind, downloadData } = pendingRequest;
+            const note = $('request-book-note').value.trim();
+            if (kind === 'problem' && !note) {
+                showError($('request-book-error'), "Say what's wrong with this book.");
+                return;
+            }
             const submit = $('request-book-submit');
             setBusy(submit, true);
             try {
-                const { downloadData } = pendingRequest;
                 const data = await api('/api/requests', {
                     method: 'POST',
-                    body: { id: downloadData.id, note: $('request-book-note').value },
+                    body: { id: downloadData.id, note, kind },
                 });
                 bootstrap.Modal.getOrCreateInstance($('requestBookModal')).hide();
                 toast(data.message, 'success');
-                markRequested(downloadData.id);
+                if (kind === 'request') markRequested(downloadData.id);
                 refreshRequests();
             } catch (error) {
                 showError($('request-book-error'), error.message);
@@ -543,7 +601,9 @@
         }
         empty.classList.add('d-none');
         list.innerHTML = items.map((item) => {
-            const [badgeClass, badgeText] = STATUS_BADGES[item.status] || ['text-bg-secondary', item.status];
+            const problem = item.kind === 'problem';
+            const [badgeClass, badgeText] = (problem && PROBLEM_BADGES[item.status])
+                || STATUS_BADGES[item.status] || ['text-bg-secondary', item.status];
             const who = isAdmin ? `<span class="fw-semibold">${escapeHtml(item.username)}</span> · ` : '';
             const free = item.is_free ? '<span class="badge text-bg-success-subtle text-success-emphasis ms-1">Freeleech</span>' : '';
             const type = MEDIA_TYPES[item.main_cat];
@@ -552,7 +612,20 @@
             const decision = item.decision_note ? `<div class="small mt-1 text-body-secondary"><i class="bi bi-reply me-1"></i>${escapeHtml(item.decision_note)}</div>` : '';
             const progress = item.status === 'approved' && item.torrent_hash ? downloadBadge(torrentInfo[item.torrent_hash]) : '';
             let actions = '';
-            if (item.status === 'pending') {
+            if (problem && item.status === 'pending') {
+                if (isAdmin) {
+                    actions = `
+                        <div class="d-flex flex-wrap gap-2 mt-2">
+                          <button type="button" class="btn btn-sm btn-success" data-request-action="resolve" data-id="${item.id}">
+                            <i class="bi bi-check2-circle me-1"></i>Mark resolved</button>
+                        </div>`;
+                } else if (item.mine) {
+                    actions = `<div class="mt-2"><button type="button" class="btn btn-sm btn-outline-secondary" data-request-action="cancel" data-id="${item.id}">Withdraw report</button></div>`;
+                }
+            } else if (!problem && item.status === 'approved' && item.mine && !isAdmin) {
+                actions = `<div class="mt-2"><button type="button" class="btn btn-sm btn-link text-body-secondary p-0" data-request-action="report" data-id="${item.id}">
+                    <i class="bi bi-flag me-1"></i>Report a problem</button></div>`;
+            } else if (item.status === 'pending') {
                 if (isAdmin) {
                     actions = `${categoryPicker(item)}
                         <div class="d-flex flex-wrap gap-2 mt-2">
@@ -577,7 +650,7 @@
                     <div class="text-nowrap"><span class="badge ${badgeClass}">${escapeHtml(badgeText)}</span>${progress}</div>
                   </div>
                   <div class="small text-body-secondary">${escapeHtml(item.author)}${item.size ? ` · ${escapeHtml(item.size)}` : ''}${typeLabel}${free}</div>
-                  <div class="small text-body-secondary">${who}requested ${escapeHtml(relativeTime(item.created_at))}${item.decided_at && item.status !== 'pending' ? ` · ${escapeHtml(item.status)} ${escapeHtml(relativeTime(item.decided_at))}` : ''}</div>
+                  <div class="small text-body-secondary">${who}${problem ? '<i class="bi bi-flag-fill text-danger me-1"></i>reported a problem' : 'requested'} ${escapeHtml(relativeTime(item.created_at))}${item.decided_at && item.status !== 'pending' ? ` · ${escapeHtml(item.status)} ${escapeHtml(relativeTime(item.decided_at))}` : ''}</div>
                   ${note}${decision}${actions}
                 </div>`;
         }).join('');
@@ -621,7 +694,16 @@
         let path = `/api/requests/${id}/${action}`;
         let method = 'POST';
         const body = {};
-        if (action === 'approve' || action === 'approve-wedge') {
+        if (action === 'report') {
+            const item = requestsCache.find((r) => String(r.id) === String(id));
+            if (item) offerProblemReport({ id: item.torrent_id, title: item.title, author: item.author });
+            return;
+        }
+        if (action === 'resolve') {
+            const reply = window.prompt('What did you do about it? (optional, shown to whoever reported it)', '');
+            if (reply === null) return;
+            body.note = reply;
+        } else if (action === 'approve' || action === 'approve-wedge') {
             path = `/api/requests/${id}/approve`;
             body.use_personal_freeleech = action === 'approve-wedge';
             const picker = $(`request-category-${id}`);
