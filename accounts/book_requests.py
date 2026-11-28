@@ -61,6 +61,11 @@ def public_request(item: dict, *, for_admin: bool) -> dict:
         stored = item.get("payload") or {}
         payload["details"] = {key: stored.get(key) for key in (
             "series_info", "catname", "filetype", "free", "personal_freeleech", "fl_vip", "vip_freeleech")}
+        # Where an administrator said this requester's books of this type go ("" = the type's default).
+        requester = store.get_user(item["user_id"]) if item.get("user_id") else None
+        target = ((requester or {}).get("download_defaults") or {}).get(str(item.get("main_cat") or "")) or {}
+        payload["requester_category"] = str(target.get("category") or "")
+        payload["requester_destination"] = str(target.get("destination") or "")
     payload["mine"] = (core.is_guest(account) or item.get("user_id") is not None) and item.get("user_id") == account.get("id")
     if not for_admin:
         payload.pop("decided_by", None)

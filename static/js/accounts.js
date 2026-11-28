@@ -556,7 +556,8 @@
     }
 
     function defaultCategoryFor(item) {
-        return (typeof window.getPreferredClientCategoryForMainCat === 'function'
+        // What you set for this requester, else your default for the type of book.
+        return item.requester_category || (typeof window.getPreferredClientCategoryForMainCat === 'function'
             && window.getPreferredClientCategoryForMainCat(item.main_cat)) || '';
     }
 
@@ -751,6 +752,7 @@
         }
         window.MouseSearchDownloads.confirm(downloadData, null, {
             onConfirm: approve,
+            destination: item.requester_destination || '',
             title: 'Approve request',
             confirmLabel: '<i class="bi bi-check-lg"></i> Approve &amp; download',
         });
@@ -1191,6 +1193,7 @@
             </span>`).join('');
         renderUserSignIn(user);
         renderUserHardcover(isNew ? null : user);
+        renderUserTargets(isNew ? {} : (user.download_defaults || {}));
         $('user-edit-enabled').checked = isNew ? true : !!user.enabled;
         const isSelf = !isNew && user.id === usersData.current_user_id;
         $('user-edit-enabled-row').classList.toggle('d-none', isNew || isSelf);
@@ -1199,6 +1202,58 @@
         showError($('user-edit-error'), '');
         updateRoleHelp();
         bootstrap.Modal.getOrCreateInstance($('userEditModal')).show();
+    }
+
+    // Where a user's downloads go: a category and destination per type of book.
+    let downloadTargets = null;
+    async function loadDownloadTargets() {
+        if (downloadTargets) return downloadTargets;
+        try {
+            downloadTargets = await api('/api/users/download-targets');
+        } catch (error) {
+            downloadTargets = { categories: [], destinations: [], types: [] };
+        }
+        return downloadTargets;
+    }
+
+    async function renderUserTargets(current) {
+        const box = $('user-edit-targets');
+        if (!box) return;
+        const targets = await loadDownloadTargets();
+        const option = (value, label, chosen) =>
+            `<option value="${escapeHtml(value)}" ${value === chosen ? 'selected' : ''}>${escapeHtml(label)}</option>`;
+        box.innerHTML = targets.types.map((type) => {
+            const mine = current[type.id] || {};
+            const categories = mine.category && !targets.categories.includes(mine.category)
+                ? [mine.category, ...targets.categories] : targets.categories;
+            return `
+              <div class="row g-1 align-items-center mb-1" data-target-type="${escapeHtml(type.id)}">
+                <div class="col-12 col-sm-3 fw-semibold">${escapeHtml(MEDIA_TYPES[type.id]?.label || type.label)}</div>
+                <div class="col-6 col-sm-4">
+                  <select class="form-select form-select-sm" data-target-field="category" aria-label="${escapeHtml(type.label)} category">
+                    ${option('', `Default (${type.category || 'none'})`, mine.category || '')}
+                    ${categories.map((name) => option(name, name, mine.category || '')).join('')}
+                  </select>
+                </div>
+                <div class="col-6 col-sm-5">
+                  <select class="form-select form-select-sm" data-target-field="destination" aria-label="${escapeHtml(type.label)} destination">
+                    ${option('', `Default (${type.destination})`, mine.destination || '')}
+                    ${targets.destinations.map((path) => option(path, path, mine.destination || '')).join('')}
+                  </select>
+                </div>
+              </div>`;
+        }).join('') || '<span class="text-body-secondary">Unavailable.</span>';
+        $('user-edit-targets-section').open = Object.keys(current).length > 0;
+    }
+
+    function collectUserTargets() {
+        const result = {};
+        document.querySelectorAll('#user-edit-targets [data-target-type]').forEach((row) => {
+            const category = row.querySelector('[data-target-field="category"]').value;
+            const destination = row.querySelector('[data-target-field="destination"]').value;
+            if (category || destination) result[row.dataset.targetType] = { category, destination };
+        });
+        return result;
     }
 
     function renderUserHardcover(user) {
@@ -1245,6 +1300,7 @@
                 $('userEditModalLabel').textContent = `Edit ${data.user.username}`;
                 $('user-edit-password').value = '';
                 $('user-edit-proxy-subject').value = '';
+                await api(`/api/users/${data.user.id}/download-defaults`, { method: 'PUT', body: { download_defaults: collectUserTargets() } });
                 await saveUserHardcover(data.user.id);
                 toast(data.message, 'success');
             } else {
@@ -1252,6 +1308,7 @@
                 await api(`/api/users/${id}`, { method: 'PATCH', body: fields });
                 if (password) await api(`/api/users/${id}/password`, { method: 'POST', body: { password } });
                 if (proxySubject) await api(`/api/users/${id}/identities`, { method: 'POST', body: { subject: proxySubject } });
+                await api(`/api/users/${id}/download-defaults`, { method: 'PUT', body: { download_defaults: collectUserTargets() } });
                 await saveUserHardcover(id);
                 toast(`Saved ${fields.username}.`, 'success');
             }

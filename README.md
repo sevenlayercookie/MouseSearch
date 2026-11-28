@@ -620,7 +620,7 @@ Non-administrators never see settings or stored credentials. When a user downloa
 
 MAM download links work without signing in to MAM, so search results only include them for torrents the viewer may download directly. Everyone else sees **Request**, and **Save .torrent** in the book details is disabled.
 
-Only administrators choose where downloads go. Users and guests don't see the category picker or the path fields: their direct downloads use the default category for the book's type and your configured destination and path template, and for requests you pick the category and path when approving.
+Only administrators choose where downloads go. Users and guests don't see the category picker or the path fields: their direct downloads use the default category for the book's type and your configured destination and path template, and for requests you pick the category and path when approving. To send one person's books somewhere else (say, a child's own Audiobookshelf library), open their account under **Settings → Users** and set **Where their downloads go**: a torrent-client category and destination for each type of book. Their direct downloads use it, and approving their requests starts from it.
 
 ### Profiles and preferences
 

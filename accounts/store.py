@@ -184,6 +184,9 @@ ADDED_COLUMNS = {
         "avatar_version": "TEXT",
         # Personal Send to Kindle address (name@kindle.com); "" = none.
         "kindle_email": "TEXT NOT NULL DEFAULT ''",
+        # Set by administrators: where this user's downloads go, per MAM main category
+        # ({"13": {"category": "...", "destination": "..."}}); blank = the type's default.
+        "download_defaults": "TEXT NOT NULL DEFAULT '{}'",
     },
     "user_identities": {
         # What to show for a linked sign-in, e.g. the provider's email address.
@@ -261,10 +264,12 @@ def _user_from_row(row: sqlite3.Row | None) -> dict | None:
     user = dict(row)
     user["enabled"] = bool(user["enabled"])
     user["has_password"] = bool(user.get("password_hash"))
-    try:
-        user["prefs"] = json.loads(user.get("prefs") or "{}")
-    except (TypeError, ValueError):
-        user["prefs"] = {}
+    for key in ("prefs", "download_defaults"):
+        try:
+            value = json.loads(user.get(key) or "{}")
+        except (TypeError, ValueError):
+            value = {}
+        user[key] = value if isinstance(value, dict) else {}
     return user
 
 
@@ -286,6 +291,7 @@ def public_user(user: dict | None) -> dict | None:
         "hardcover_linked": bool(user.get("hardcover_token")),
         "hardcover_username": user.get("hardcover_username") or "",
         "avatar_version": user.get("avatar_version") or None,
+        "download_defaults": user.get("download_defaults") or {},
     }
 
 
@@ -511,6 +517,32 @@ def update_prefs(user_id, changes: dict) -> dict:
         conn.execute("UPDATE users SET prefs = ? WHERE id = ?", (json.dumps(prefs), user["id"]))
         conn.commit()
         return prefs
+
+
+# --------------------------------------------------------------------------- download locations
+MEDIA_TYPES = ("13", "14", "15", "16")  # MAM main categories: audiobooks, e-books, musicology, radio
+
+
+def set_download_defaults(user_id, mapping: dict, *, destinations: list[str]) -> dict:
+    """Where a user's downloads go, per MAM main category. ``destinations`` are the allowed roots."""
+    cleaned: dict[str, dict] = {}
+    for main_cat, entry in (mapping or {}).items():
+        main_cat = str(main_cat).strip()
+        if main_cat not in MEDIA_TYPES or not isinstance(entry, dict):
+            continue
+        category = str(entry.get("category") or "").strip()[:200]
+        destination = str(entry.get("destination") or "").strip()
+        if destination and destination not in destinations:
+            raise AccountError(f"'{destination}' isn't one of the destinations in Settings → Organize.")
+        if category or destination:
+            cleaned[main_cat] = {"category": category, "destination": destination}
+    with _lock:
+        conn = _get_conn()
+        cursor = conn.execute("UPDATE users SET download_defaults = ? WHERE id = ?", (json.dumps(cleaned), int(user_id)))
+        conn.commit()
+        if cursor.rowcount == 0:
+            raise AccountError("User not found.")
+    return cleaned
 
 
 # --------------------------------------------------------------------------- Send to Kindle

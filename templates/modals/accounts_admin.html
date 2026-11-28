@@ -83,6 +83,14 @@
         </div>
         {% endif %}
 
+        <details class="border rounded p-2 mb-3" id="user-edit-targets-section">
+          <summary class="small fw-semibold">Where their downloads go</summary>
+          <p class="small text-body-secondary mt-2 mb-2">
+            For this user's downloads and the requests you approve for them. Default uses your settings for that type of book.
+          </p>
+          <div id="user-edit-targets" class="small"></div>
+        </details>
+
         <div class="form-check form-switch" id="user-edit-enabled-row">
           <input class="form-check-input" type="checkbox" role="switch" id="user-edit-enabled" checked>
           <label class="form-check-label" for="user-edit-enabled">Account enabled</label>

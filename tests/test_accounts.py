@@ -462,6 +462,78 @@ class ProfileTests(AppAuthTestCase):
         self.assertIsNone(store.get_avatar(kid["id"]))
 
 
+class DownloadTargetTests(AppAuthTestCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.app.config.update(
+            ORGANIZED_PATH="/books",
+            DESTINATION_PATHS=[{"path": "/books", "default_main_cat": "", "default_torrent_category": ""},
+                               {"path": "/kids", "default_main_cat": "", "default_torrent_category": ""}],
+            TYPE_SPECIFIC_TORRENT_CATEGORIES=[{"default_main_cat": "13", "default_torrent_category": "audiobooks"}],
+            CATEGORY_OVERRIDES=[],  # not this machine's config.json
+        )
+        self.admin_client = await self.sign_in("admin", self.app.test_client())
+
+    async def set_targets(self, user_id, mapping):
+        return await self.admin_client.put(f"/api/users/{user_id}/download-defaults", headers=SAME_ORIGIN,
+                                           json={"download_defaults": mapping})
+
+    async def test_only_configured_destinations(self):
+        kid = self.add_user("kid")
+        bad = await self.set_targets(kid["id"], {"13": {"destination": "/etc"}})
+        self.assertEqual(bad.status_code, 400)
+        ok = await self.set_targets(kid["id"], {"13": {"category": "kids-audio", "destination": "/kids"}, "99": {"category": "x"}})
+        self.assertEqual((await ok.get_json())["download_defaults"], {"13": {"category": "kids-audio", "destination": "/kids"}})
+        targets = await (await self.admin_client.get("/api/users/download-targets")).get_json()
+        self.assertEqual(targets["destinations"], ["/books", "/kids"])
+        self.assertEqual(targets["types"][0], {"id": "13", "label": "Audiobook", "category": "audiobooks", "destination": "/books"})
+        # Users can't set their own.
+        client = await self.sign_in("kid")
+        self.assertEqual((await client.put(f"/api/users/{kid['id']}/download-defaults", headers=SAME_ORIGIN,
+                                           json={"download_defaults": {}})).status_code, 403)
+
+    async def test_direct_downloads_use_the_users_locations(self):
+        kid = self.add_user("kid", policy="freeleech")
+        await self.set_targets(kid["id"], {"13": {"category": "kids-audio", "destination": "/kids"}})
+        client = await self.sign_in("kid")
+        self.remember(tid="101", free=1)
+        await client.post("/client/add", json={"id": "101", "category": "other"}, headers=SAME_ORIGIN)
+        payload = self.add_mock.await_args.args[0]
+        self.assertEqual((payload["category"], payload["custom_destination_path"]), ("kids-audio", "/kids"))
+
+    async def test_approvals_default_to_the_requesters_locations(self):
+        kid = self.add_user("kid", policy="approval")
+        await self.set_targets(kid["id"], {"13": {"category": "kids-audio", "destination": "/kids"}})
+        client = await self.sign_in("kid")
+        self.remember(tid="101")
+        item = (await (await client.post("/api/requests", json={"id": "101"}, headers=SAME_ORIGIN)).get_json())["request"]
+        listed = (await (await self.admin_client.get("/api/requests?status=pending")).get_json())["requests"]
+        self.assertEqual((listed[0]["requester_category"], listed[0]["requester_destination"]), ("kids-audio", "/kids"))
+        mine = (await (await client.get("/api/requests")).get_json())["requests"]
+        self.assertNotIn("requester_destination", mine[0])
+
+        await self.admin_client.post(f"/api/requests/{item['id']}/approve", json={}, headers=SAME_ORIGIN)
+        payload = self.add_mock.await_args.args[0]
+        self.assertEqual((payload["category"], payload["custom_destination_path"]), ("kids-audio", "/kids"))
+        # The administrator's choices in the dialog still win.
+        store.update_request(item["id"], status="pending")
+        await self.admin_client.post(f"/api/requests/{item['id']}/approve", headers=SAME_ORIGIN,
+                                     json={"category": "adult", "custom_destination_path": "/books"})
+        payload = self.add_mock.await_args.args[0]
+        self.assertEqual((payload["category"], payload["custom_destination_path"]), ("adult", "/books"))
+
+    async def test_removed_destinations_fall_back_to_the_default(self):
+        kid = self.add_user("kid", policy="freeleech")
+        await self.set_targets(kid["id"], {"13": {"destination": "/kids"}})
+        self.app.config["DESTINATION_PATHS"] = [{"path": "/books", "default_main_cat": "", "default_torrent_category": ""}]
+        client = await self.sign_in("kid")
+        self.remember(tid="101", free=1)
+        await client.post("/client/add", json={"id": "101"}, headers=SAME_ORIGIN)
+        payload = self.add_mock.await_args.args[0]
+        self.assertNotIn("custom_destination_path", payload)
+        self.assertEqual(payload["category"], "audiobooks")
+
+
 class PersonalKindleTests(AppAuthTestCase):
     async def test_kindle_address_must_be_a_kindle_address(self):
         self.add_user("kid")

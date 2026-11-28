@@ -8438,6 +8438,7 @@ document.addEventListener("DOMContentLoaded", async function () {
             return;
         }
         if (confirmModalTitle) confirmModalTitle.innerHTML = options.title || confirmDefaults.title;
+        const presetDestination = options.destination || '';
         if (confirmDownloadBtn) confirmDownloadBtn.innerHTML = options.confirmLabel || confirmDefaults.button;
 
         if (autoOrganizeSection) {
@@ -8463,6 +8464,11 @@ document.addEventListener("DOMContentLoaded", async function () {
             const formatToken = formatFileTypeToken(downloadData.filetype);
             const cleanFormat = formatToken ? sanitizeFilename(formatToken) : "";
             syncConfirmDestinationOptions(downloadData.main_cat, true);
+            // A destination chosen for this book's owner (approving a request) wins over the type's default.
+            if (presetDestination && confirmDestinationSelect
+                && [...confirmDestinationSelect.options].some((o) => o.value === presetDestination)) {
+                confirmDestinationSelect.value = presetDestination;
+            }
 
             // Seed the tag builder with this torrent's values, then apply the
             // configured template. Editing either field from here is up to the user.

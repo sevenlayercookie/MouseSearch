@@ -5198,7 +5198,8 @@ async def lookup_mam_torrent(torrent_id) -> dict | None:
     return None
 
 
-async def build_member_download_payload(incoming: dict, torrent: dict, *, allow_wedge: bool, added_by: str) -> dict:
+async def build_member_download_payload(incoming: dict, torrent: dict, *, allow_wedge: bool, added_by: str,
+                                        owner: dict | None = None) -> dict:
     """Download payload for a non-administrator: the book comes from MAM, the category and path from settings."""
     payload = {
         key: torrent[key]
@@ -5209,8 +5210,12 @@ async def build_member_download_payload(incoming: dict, torrent: dict, *, allow_
     payload["year"] = incoming.get("year")
     payload["use_personal_freeleech"] = allow_wedge and coerce_bool(incoming.get("use_personal_freeleech"), False)
     payload["added_by"] = added_by
-    # Only administrators choose where downloads go: no category or path from the browser.
-    payload["category"] = default_client_category(torrent["main_cat"])
+    # Only administrators choose where downloads go: no category or path from the browser,
+    # but whatever an administrator set for this user, else the type's default.
+    category, destination = user_download_target(owner, torrent["main_cat"])
+    payload["category"] = category or default_client_category(torrent["main_cat"])
+    if destination:
+        payload["custom_destination_path"] = destination
     return payload
 
 
@@ -5241,7 +5246,8 @@ async def add_torrent_for_member(incoming: dict, account: dict) -> tuple[dict, i
     # Only accounts trusted with everything may spend personal freeleech wedges; never guests.
     unrestricted = account.get("download_policy") == POLICY_UNRESTRICTED and not guest
     payload = await build_member_download_payload(
-        incoming, torrent, allow_wedge=unrestricted, added_by=account["username"]
+        incoming, torrent, allow_wedge=unrestricted, added_by=account["username"],
+        owner=None if guest else account,
     )
     result, status_code = await add_torrent_to_client(payload, allow_auto_personal_freeleech=unrestricted)
     if result.get("status") == "insufficient_buffer":
@@ -5251,6 +5257,26 @@ async def add_torrent_for_member(incoming: dict, account: dict) -> tuple[dict, i
     if status_code == 200:
         app.logger.info(f"[DOWNLOAD] {account['username']} added torrent {torrent['id']} ('{torrent['title']}')")
     return result, status_code
+
+
+def destination_roots() -> list[str]:
+    """The organize destinations configured in Settings (the default first)."""
+    _, combined = apply_default_destination_path(app.config.get("ORGANIZED_PATH"), app.config.get("DESTINATION_PATHS"))
+    roots = []
+    for entry in combined:
+        path = str(entry.get("path") or "").strip()
+        if path and path not in roots:
+            roots.append(path)
+    return roots
+
+
+def user_download_target(user: dict | None, main_cat) -> tuple[str, str]:
+    """``(category, destination)`` an administrator chose for this user's books of this type ("" = default)."""
+    entry = ((user or {}).get("download_defaults") or {}).get(str(main_cat or "").strip()) or {}
+    destination = str(entry.get("destination") or "").strip()
+    if destination and destination not in destination_roots():
+        destination = ""  # that destination was removed from Settings since
+    return str(entry.get("category") or "").strip(), destination
 
 
 def default_client_category(main_cat) -> str:
@@ -5279,11 +5305,16 @@ async def download_requested_torrent(item: dict, *, approver: dict, use_personal
     payload["use_personal_freeleech"] = use_personal_freeleech
     payload["added_by"] = item.get("username") or ""
     payload["approved_by"] = approver.get("username") or ""
-    payload["category"] = str(category or "").strip()[:200] or default_client_category(item.get("main_cat"))
+    # Blank = what the administrator set for the requester, else the type's default.
+    requester = account_store.get_user(item["user_id"]) if item.get("user_id") else None
+    user_category, user_destination = user_download_target(requester, item.get("main_cat"))
+    payload["category"] = (str(category or "").strip()[:200] or user_category
+                           or default_client_category(item.get("main_cat")))
     if str(custom_relative_path or "").strip():
         payload["custom_relative_path"] = str(custom_relative_path).strip()
-    if str(custom_destination_path or "").strip():
-        payload["custom_destination_path"] = str(custom_destination_path).strip()
+    destination = str(custom_destination_path or "").strip() or user_destination
+    if destination:
+        payload["custom_destination_path"] = destination
     return await add_torrent_to_client(payload)
 
 
@@ -7082,6 +7113,37 @@ async def update_default_search_filters():
         "message": "Default filters saved.",
         "filters": normalized
     })
+
+
+@app.route("/api/users/download-targets", methods=["GET"])
+async def user_download_targets():
+    """Choices for an administrator setting where a user's downloads go."""
+    categories = []
+    if torrent_client:
+        try:
+            categories = sorted(str(name) for name in (await torrent_client.get_categories() or {}))
+        except Exception as e:
+            app.logger.warning(f"[ACCOUNTS] Couldn't list torrent client categories: {e}")
+    return jsonify({
+        "categories": categories,
+        "destinations": destination_roots(),
+        "types": [
+            {"id": main_cat, "label": label, "category": default_client_category(main_cat),
+             "destination": get_organized_destination_root({"main_cat": main_cat})}
+            for main_cat, label in MAM_MEDIA_TYPE_LABELS.items()
+        ],
+    })
+
+
+@app.route("/api/users/<int:user_id>/download-defaults", methods=["PUT"])
+async def set_user_download_defaults(user_id: int):
+    payload = await request.get_json(silent=True) or {}
+    try:
+        defaults = account_store.set_download_defaults(user_id, payload.get("download_defaults") or {},
+                                                       destinations=destination_roots())
+    except account_store.AccountError as e:
+        return jsonify({"status": "error", "message": str(e)}), 404 if "not found" in str(e) else 400
+    return jsonify({"status": "success", "download_defaults": defaults})
 
 
 @app.route("/api/account/prefs/default", methods=["POST"])
