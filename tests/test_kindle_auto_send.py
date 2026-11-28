@@ -43,7 +43,7 @@ class KindleAutoSendTests(unittest.IsolatedAsyncioTestCase):
         self.send_mock.assert_awaited_once()
         self.assertTrue(self.send_mock.await_args.kwargs["wait_for_stable_source"])
         self.assertIn("kindle_sent_at", module.load_database()[HASH])
-        module.broadcast_toast.assert_awaited_with("Sent 'Book' to Kindle.", "success")
+        module.broadcast_toast.assert_awaited_with("Sent 'Book' to Kindle.", "success", admins=True)
 
         # A later completion of the same download (e.g. after a restart) does not resend.
         self.assertFalse(await module.auto_send_to_kindle(HASH))
@@ -64,7 +64,7 @@ class KindleAutoSendTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await module.auto_send_to_kindle(HASH))
         self.assertNotIn("kindle_sent_at", module.load_database()[HASH])
         module.broadcast_toast.assert_awaited_with(
-            "Auto Send to Kindle failed for 'Book': No Kindle-compatible file", "warning")
+            "Auto Send to Kindle failed for 'Book': No Kindle-compatible file", "warning", admins=True)
 
 
 class MonitorLoopHookTests(unittest.IsolatedAsyncioTestCase):

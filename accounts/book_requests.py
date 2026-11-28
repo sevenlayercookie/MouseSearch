@@ -1,0 +1,216 @@
+"""Book requests: users ask, an administrator approves (downloads) or rejects.
+
+Mounted at ``/api/requests``. Torrent details always come from MouseSearch's
+own view of MyAnonaMouse (``lookup_torrent``), never from what the browser
+sent, so a request cannot smuggle in a different download link or fake
+freeleech flags. Approving reuses the normal download path.
+"""
+from __future__ import annotations
+
+import asyncio
+from typing import Any, Awaitable, Callable
+
+from quart import Blueprint, current_app, jsonify, request
+
+from . import core, store
+from .permissions import CAP_ADMIN, has_capability
+
+book_requests_bp = Blueprint("book_requests", __name__, url_prefix="/api/requests")
+
+LookupFn = Callable[[str], Awaitable[dict | None]]
+DownloadFn = Callable[..., Awaitable[tuple[dict, int]]]
+NotifyFn = Callable[..., Awaitable[None]]
+
+_hooks: dict[str, Any] = {"lookup": None, "download": None, "notify": None}
+_approval_locks: dict[int, asyncio.Lock] = {}
+
+
+def configure(*, lookup_torrent: LookupFn, download: DownloadFn, notify: NotifyFn) -> None:
+    _hooks.update(lookup=lookup_torrent, download=download, notify=notify)
+
+
+async def _json_body() -> dict:
+    data = await request.get_json(silent=True)
+    return data if isinstance(data, dict) else {}
+
+
+def _error(message: str, status: int = 400, **extra):
+    return jsonify({"error": message, "message": message, "status": "error", **extra}), status
+
+
+def public_request(item: dict, *, for_admin: bool) -> dict:
+    payload = {
+        key: item.get(key)
+        for key in (
+            "id", "username", "torrent_id", "title", "author", "narrator", "size", "main_cat", "is_free",
+            "note", "status", "decided_by", "decided_at", "decision_note", "torrent_hash", "created_at",
+            "updated_at",
+        )
+    }
+    payload["mine"] = item.get("user_id") == core.current_account().get("id")
+    if not for_admin:
+        payload.pop("decided_by", None)
+    return payload
+
+
+async def _notify(payload: dict, *, user_ids=None, admins: bool = False) -> None:
+    notify = _hooks.get("notify")
+    if notify is None:
+        return
+    try:
+        await notify(payload, user_ids=user_ids, admins=admins)
+    except Exception as exc:  # notifications must never break the request itself
+        current_app.logger.warning(f"[REQUESTS] Could not send notification: {exc}")
+
+
+@book_requests_bp.route("", methods=["GET"])
+async def list_requests():
+    account = core.current_account()
+    admin = has_capability(account, CAP_ADMIN)
+    status = (request.args.get("status") or "").strip().lower()
+    statuses = (status,) if status in store.REQUEST_STATUSES else None
+    mine_only = not admin or request.args.get("mine") in ("1", "true")
+    if account.get("implicit") and mine_only:
+        items = []
+    else:
+        items = store.list_requests(user_id=account["id"] if mine_only else None, statuses=statuses)
+    return jsonify({
+        "requests": [public_request(item, for_admin=admin) for item in items],
+        "pending_count": store.count_requests("pending") if admin else sum(1 for i in items if i["status"] == "pending"),
+        "is_admin": admin,
+    })
+
+
+@book_requests_bp.route("", methods=["POST"])
+async def create_request():
+    account = core.current_account()
+    if account.get("implicit"):
+        return _error("Requests need sign-in to be turned on; download directly instead.")
+    data = await _json_body()
+    torrent_id = str(data.get("id") or data.get("torrent_id") or "").strip()
+    if not torrent_id.isdigit():
+        return _error("Choose a torrent to request.")
+    lookup = _hooks.get("lookup")
+    torrent = await lookup(torrent_id) if lookup else None
+    if torrent is None:
+        return _error("MouseSearch couldn't confirm that torrent with MyAnonaMouse. Search for it again and retry.", 502)
+
+    existing = store.find_open_request(account["id"], torrent_id)
+    item = store.create_request(account, {**torrent, "payload": torrent}, note=str(data.get("note") or ""))
+    if existing:
+        return jsonify({"request": public_request(item, for_admin=False),
+                        "message": "You already requested this; it's waiting for approval."}), 200
+
+    current_app.logger.info(f"[REQUESTS] {account['username']} requested torrent {torrent_id} ('{item['title']}')")
+    await _notify({"event": "book-request", "action": "created", "request_id": item["id"]}, admins=True)
+    await _notify({"event": "toast", "type": "info",
+                   "message": f"{account['username']} requested '{item['title']}'."}, admins=True)
+    return jsonify({"request": public_request(item, for_admin=False),
+                    "message": "Request sent. You'll be notified when it's handled."}), 201
+
+
+def _load_for_change(request_id: int):
+    item = store.get_request(request_id)
+    if item is None:
+        return None, _error("Request not found.", 404)
+    return item, None
+
+
+@book_requests_bp.route("/<int:request_id>/cancel", methods=["POST"])
+async def cancel_request(request_id: int):
+    account = core.current_account()
+    item, error = _load_for_change(request_id)
+    if error:
+        return error
+    if item["user_id"] != account.get("id") and not has_capability(account, CAP_ADMIN):
+        return _error("Request not found.", 404)
+    updated = store.update_request(request_id, expected_status="pending", status="cancelled",
+                                   decided_by=account["username"], decided_at=store.utc_now_iso())
+    if updated is None:
+        return _error("Only pending requests can be cancelled.", 409)
+    await _notify({"event": "book-request", "action": "cancelled", "request_id": request_id}, admins=True)
+    return jsonify({"request": public_request(updated, for_admin=False), "message": "Request cancelled."})
+
+
+@book_requests_bp.route("/<int:request_id>/approve", methods=["POST"])
+async def approve_request(request_id: int):
+    account = core.current_account()
+    data = await _json_body()
+    lock = _approval_locks.setdefault(request_id, asyncio.Lock())
+    if lock.locked():
+        return _error("This request is already being approved.", 409)
+    async with lock:
+        try:
+            item, error = _load_for_change(request_id)
+            if error:
+                return error
+            if item["status"] != "pending":
+                return _error(f"This request is already {item['status']}.", 409)
+
+            download = _hooks.get("download")
+            if download is None:
+                return _error("Downloads are not available.", 500)
+            result, status_code = await download(
+                item,
+                approver=account,
+                use_personal_freeleech=bool(data.get("use_personal_freeleech")),
+                category=str(data.get("category") or ""),
+            )
+            if status_code != 200 or not result.get("message"):
+                message = result.get("message") or result.get("error") or "The torrent client refused the download."
+                return _error(message, 409 if result.get("status") == "insufficient_buffer" else 502, result=result)
+
+            updated = store.update_request(
+                request_id,
+                expected_status="pending",
+                status="approved",
+                decided_by=account["username"],
+                decided_at=store.utc_now_iso(),
+                decision_note=str(data.get("note") or "").strip()[:1000],
+                torrent_hash=str(result.get("hash") or "") or None,
+            )
+            if updated is None:
+                return _error("This request changed while it was being approved.", 409)
+        finally:
+            _approval_locks.pop(request_id, None)
+
+    current_app.logger.info(f"[REQUESTS] {account['username']} approved request {request_id} ('{updated['title']}')")
+    if updated.get("user_id"):
+        await _notify({"event": "book-request", "action": "approved", "request_id": request_id,
+                       "torrent_id": updated["torrent_id"], "hash": updated.get("torrent_hash")},
+                      user_ids={updated["user_id"]})
+        await _notify({"event": "toast", "type": "success",
+                       "message": f"Your request for '{updated['title']}' was approved and is downloading."},
+                      user_ids={updated["user_id"]})
+    await _notify({"event": "book-request", "action": "approved", "request_id": request_id}, admins=True)
+    return jsonify({"request": public_request(updated, for_admin=True), "result": result,
+                    "message": f"Approved — '{updated['title']}' was sent to the torrent client."})
+
+
+@book_requests_bp.route("/<int:request_id>/reject", methods=["POST"])
+async def reject_request(request_id: int):
+    account = core.current_account()
+    data = await _json_body()
+    note = str(data.get("note") or "").strip()[:1000]
+    updated = store.update_request(request_id, expected_status="pending", status="rejected",
+                                   decided_by=account["username"], decided_at=store.utc_now_iso(),
+                                   decision_note=note)
+    if updated is None:
+        item, error = _load_for_change(request_id)
+        return error or _error(f"This request is already {item['status']}.", 409)
+    if updated.get("user_id"):
+        reason = f" ({note})" if note else ""
+        await _notify({"event": "book-request", "action": "rejected", "request_id": request_id},
+                      user_ids={updated["user_id"]})
+        await _notify({"event": "toast", "type": "warning",
+                       "message": f"Your request for '{updated['title']}' was declined{reason}."},
+                      user_ids={updated["user_id"]})
+    await _notify({"event": "book-request", "action": "rejected", "request_id": request_id}, admins=True)
+    return jsonify({"request": public_request(updated, for_admin=True), "message": "Request declined."})
+
+
+@book_requests_bp.route("/<int:request_id>", methods=["DELETE"])
+async def delete_request(request_id: int):
+    if not store.delete_request(request_id):
+        return _error("Request not found.", 404)
+    return jsonify({"status": "success", "message": "Request removed."})

@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en" data-bs-theme="dark">
+
+<head>
+  <script src="{{ url_for('static', filename='bootstrap/js/color-modes.js') }}"></script>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>{% if setup_mode %}Set up MouseSearch{% else %}Sign in · MouseSearch{% endif %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='bootstrap/css/bootstrap.min.css') }}" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v=STATIC_ASSET_VERSION) }}">
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon/favicon.svg') }}" />
+  <link rel="shortcut icon" href="{{ url_for('static', filename='favicon/favicon.ico') }}" />
+  <meta name="theme-color" content="#712cf9">
+</head>
+
+<body class="bg-body-tertiary">
+  <main class="container px-3 login-page">
+    <div class="d-flex justify-content-center align-items-center p-3 mb-3 text-white bg-purple rounded shadow-sm">
+      <img src="{{ url_for('static', filename='favicon/favicon.svg') }}" alt="" width="48" height="48" class="me-2">
+
+      <h1 class="h2 mb-0 text-white lh-1">MouseSearch</h1>
+    </div>
+
+    <div class="p-4 bg-body rounded shadow-sm">
+      {% if setup_mode %}
+      <h2 class="h5 mb-1">Create the administrator account</h2>
+      <p class="text-body-secondary small mb-3">
+        Sign-in is turned on, but there are no accounts yet. This account can manage settings and users.
+      </p>
+      {% else %}
+      <h2 class="h5 mb-3">Sign in</h2>
+      {% endif %}
+
+      {% if auth_error %}
+      <div class="alert alert-warning small" role="alert">{{ auth_error }}</div>
+      {% endif %}
+      {% if error %}
+      <div class="alert alert-danger small" role="alert" id="login-error">{{ error }}</div>
+      {% endif %}
+
+      <form method="post" action="{{ request.root_path }}/{{ 'setup' if setup_mode else 'login' }}" novalidate>
+        <input type="hidden" name="next" value="{{ next_path }}">
+        <div class="form-floating mb-3">
+          <input type="text" class="form-control" id="username" name="username" value="{{ username }}"
+            placeholder="Username" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus>
+          <label for="username">Username</label>
+        </div>
+        <div class="form-floating mb-3">
+          <input type="password" class="form-control" id="password" name="password" placeholder="Password"
+            autocomplete="{{ 'new-password' if setup_mode else 'current-password' }}" required>
+          <label for="password">Password</label>
+        </div>
+        {% if setup_mode %}
+        <div class="form-floating mb-3">
+          <input type="password" class="form-control" id="password_confirm" name="password_confirm"
+            placeholder="Confirm password" autocomplete="new-password" required>
+          <label for="password_confirm">Confirm password</label>
+        </div>
+        <div class="form-text mb-3">At least 8 characters.</div>
+        <button class="btn btn-primary w-100" type="submit">
+          <i class="bi bi-person-check me-1"></i>Create account and sign in
+        </button>
+        {% else %}
+        <div class="form-check mb-3">
+          <input class="form-check-input" type="checkbox" value="1" id="remember" name="remember" checked>
+          <label class="form-check-label" for="remember">Keep me signed in on this device</label>
+        </div>
+        <button class="btn btn-primary w-100" type="submit">
+          <i class="bi bi-box-arrow-in-right me-1"></i>Sign in
+        </button>
+        {% endif %}
+      </form>
+
+      {% if not setup_mode %}
+      <p class="text-body-secondary small mt-3 mb-0">
+        Forgot your password? Ask your MouseSearch administrator to reset it.
+      </p>
+      {% endif %}
+    </div>
+  </main>
+</body>
+
+</html>

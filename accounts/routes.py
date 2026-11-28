@@ -1,0 +1,445 @@
+"""Sign-in pages, the signed-in account's own API, and user administration.
+
+Mounted without a prefix: ``/login``, ``/logout``, ``/api/account/*``,
+``/api/users/*`` and ``/api/auth/settings``. ``core.gate`` has already checked
+the capability each endpoint needs before these handlers run.
+"""
+from __future__ import annotations
+
+import asyncio
+import re
+from typing import Awaitable, Callable
+
+from quart import Blueprint, current_app, g, jsonify, redirect, render_template, request
+
+from . import core, store
+from .permissions import (
+    DOWNLOAD_POLICIES,
+    POLICY_LABELS,
+    ROLE_ADMIN,
+    ROLE_LABELS,
+    ROLES,
+    normalize_policy,
+    normalize_role,
+)
+
+accounts_bp = Blueprint("accounts", __name__)
+
+HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+
+# async (changes: dict) -> None; persists AUTH_* keys into config.json and reloads.
+_save_settings: Callable[[dict], Awaitable[None]] | None = None
+
+
+def configure(*, save_settings: Callable[[dict], Awaitable[None]]) -> None:
+    global _save_settings
+    _save_settings = save_settings
+
+
+async def _json_body() -> dict:
+    data = await request.get_json(silent=True)
+    return data if isinstance(data, dict) else {}
+
+
+def _error(message: str, status: int = 400):
+    return jsonify({"error": message, "message": message, "status": "error"}), status
+
+
+def _wants_json() -> bool:
+    return request.is_json or "application/json" in request.headers.get("Accept", "")
+
+
+# --------------------------------------------------------------------------- sign in
+async def _render_login(*, error: str = "", username: str = "", status: int = 200):
+    setup_mode = store.count_users() == 0
+    html = await render_template(
+        "login.html",
+        error=error,
+        username=username,
+        next_path=core.safe_next_path(request.args.get("next") or (await request.form).get("next")),
+        setup_mode=setup_mode,
+        proxy_enabled=core.proxy_enabled(),
+        auth_error=getattr(g, "auth_error", None),
+    )
+    return html, status
+
+
+@accounts_bp.route("/login", methods=["GET"])
+async def login_page():
+    if not core.auth_enabled():
+        return redirect(f"{request.root_path}/")
+    if core.current_account_or_none() is not None:
+        return redirect(f"{request.root_path}{core.safe_next_path(request.args.get('next'))}")
+    return await _render_login()
+
+
+async def _credentials() -> tuple[str, str, bool, str]:
+    if request.is_json:
+        data = await _json_body()
+        return (str(data.get("username") or "").strip(), str(data.get("password") or ""),
+                bool(data.get("remember", True)), core.safe_next_path(data.get("next")))
+    form = await request.form
+    return (form.get("username", "").strip(), form.get("password", ""),
+            form.get("remember") is not None, core.safe_next_path(form.get("next")))
+
+
+@accounts_bp.route("/login", methods=["POST"])
+async def login_submit():
+    if not core.auth_enabled():
+        return _error("Sign-in is turned off.", 400)
+    username, password, remember, next_path = await _credentials()
+    ip = request.remote_addr or ""
+    retry_after = core.login_throttle.retry_after(ip, username)
+    if retry_after:
+        message = f"Too many failed sign-in attempts. Try again in {max(1, retry_after // 60)} minute(s)."
+        if _wants_json():
+            response = jsonify({"error": message, "status": "error"})
+            response.status_code = 429
+            response.headers["Retry-After"] = str(retry_after)
+            return response
+        return await _render_login(error=message, username=username, status=429)
+
+    user = await asyncio.to_thread(store.verify_credentials, username, password) if username else None
+    if user is None:
+        core.login_throttle.failed(ip, username)
+        current_app.logger.warning(f"[AUTH] Failed sign-in for '{username[:64]}' from {ip}")
+        message = "That username and password don't match an active account."
+        if _wants_json():
+            return _error(message, 401)
+        return await _render_login(error=message, username=username, status=401)
+
+    core.login_throttle.succeeded(username)
+    core.start_session(user, remember=remember)
+    current_app.logger.info(f"[AUTH] '{user['username']}' signed in from {ip}")
+    if _wants_json():
+        return jsonify({"status": "success", "account": core.client_account_payload(user), "next": next_path})
+    return redirect(f"{request.root_path}{next_path}")
+
+
+@accounts_bp.route("/setup", methods=["POST"])
+async def setup_submit():
+    """First-run: create the first administrator when sign-in is on but no accounts exist."""
+    if not core.auth_enabled() or store.count_users() > 0:
+        return _error("MouseSearch is already set up.", 409)
+    form = await request.form
+    username = form.get("username", "").strip()
+    password = form.get("password", "")
+    if password != form.get("password_confirm", ""):
+        return await _render_login(error="The passwords don't match.", username=username, status=400)
+    try:
+        password_hash = await asyncio.to_thread(store.hash_password, store.validate_password(password))
+        user = store.create_user(username, password_hash=password_hash, role=ROLE_ADMIN,
+                                 download_policy="unrestricted")
+    except store.AccountError as exc:
+        return await _render_login(error=str(exc), username=username, status=400)
+    core.start_session(user)
+    current_app.logger.info(f"[AUTH] First administrator '{user['username']}' created from the setup page")
+    return redirect(f"{request.root_path}/")
+
+
+@accounts_bp.route("/logout", methods=["POST"])
+async def logout():
+    if core.auth_enabled():
+        core.end_session()
+    if _wants_json():
+        return jsonify({"status": "success", "login_url": f"{request.root_path}/login"})
+    return redirect(f"{request.root_path}/login")
+
+
+# --------------------------------------------------------------------------- my account
+@accounts_bp.route("/api/account/me", methods=["GET"])
+async def me():
+    account = core.current_account_or_none()
+    return jsonify({
+        "auth_enabled": core.auth_enabled(),
+        "account": core.client_account_payload(account),
+    })
+
+
+@accounts_bp.route("/api/account/password", methods=["POST"])
+async def change_password():
+    account = core.current_account()
+    if account.get("implicit"):
+        return _error("Turn on sign-in before setting a password.", 400)
+    data = await _json_body()
+    new_password = str(data.get("new_password") or "")
+    try:
+        store.validate_password(new_password)
+    except store.AccountError as exc:
+        return _error(str(exc))
+    if account.get("has_password"):
+        verified = await asyncio.to_thread(store.verify_credentials, account["username"], data.get("current_password"))
+        if verified is None or verified["id"] != account["id"]:
+            return _error("Your current password is incorrect.", 403)
+    password_hash = await asyncio.to_thread(store.hash_password, new_password)
+    store.set_password_hash(account["id"], password_hash, keep_session_token=g.session_token)
+    return jsonify({"status": "success", "message": "Password changed. Other devices have been signed out."})
+
+
+@accounts_bp.route("/api/account/sessions", methods=["GET"])
+async def my_sessions():
+    account = core.current_account()
+    if account.get("implicit"):
+        return jsonify({"sessions": []})
+    return jsonify({"sessions": store.list_sessions(account["id"], current_token=g.session_token)})
+
+
+@accounts_bp.route("/api/account/sessions/revoke", methods=["POST"])
+async def revoke_my_sessions():
+    account = core.current_account()
+    if account.get("implicit"):
+        return jsonify({"status": "success", "revoked": 0})
+    revoked = store.revoke_user_sessions(account["id"], keep_session_token=g.session_token)
+    return jsonify({"status": "success", "revoked": revoked, "message": f"Signed out {revoked} other session(s)."})
+
+
+# --------------------------------------------------------------------------- users (admin)
+def _user_payload(user: dict) -> dict:
+    payload = store.public_user(user)
+    payload["identities"] = user.get("identities", [])
+    payload["active_sessions"] = user.get("active_sessions", 0)
+    return payload
+
+
+@accounts_bp.route("/api/users", methods=["GET"])
+async def list_users():
+    account = core.current_account()
+    return jsonify({
+        "users": [_user_payload(user) for user in store.list_users()],
+        "current_user_id": account.get("id"),
+        "roles": [{"id": role, "label": ROLE_LABELS[role]} for role in ROLES],
+        "download_policies": [{"id": policy, "label": POLICY_LABELS[policy]} for policy in DOWNLOAD_POLICIES],
+    })
+
+
+@accounts_bp.route("/api/users", methods=["POST"])
+async def create_user():
+    data = await _json_body()
+    password = str(data.get("password") or "")
+    proxy_subject = str(data.get("proxy_subject") or "").strip()
+    try:
+        password_hash = None
+        if password:
+            password_hash = await asyncio.to_thread(store.hash_password, store.validate_password(password))
+        elif not proxy_subject and not core.proxy_enabled():
+            raise store.AccountError("Set a password so this user can sign in.")
+        user = store.create_user(
+            data.get("username"),
+            password_hash=password_hash,
+            role=normalize_role(data.get("role")),
+            download_policy=normalize_policy(data.get("download_policy"), core.default_download_policy()),
+            display_name=data.get("display_name") or "",
+        )
+        if proxy_subject:
+            store.link_identity(user["id"], core.PROXY_PROVIDER, proxy_subject)
+    except store.AccountError as exc:
+        return _error(str(exc), 409 if "already" in str(exc) else 400)
+    user = next((item for item in store.list_users() if item["id"] == user["id"]), user)
+    return jsonify({"user": _user_payload(user), "message": f"Added {user['username']}."}), 201
+
+
+@accounts_bp.route("/api/users/<int:user_id>", methods=["PATCH"])
+async def update_user(user_id: int):
+    data = await _json_body()
+    changes = {key: data[key] for key in ("username", "display_name", "role", "download_policy", "enabled") if key in data}
+    account = core.current_account()
+    if account.get("id") == user_id and changes.get("enabled") is False:
+        return _error("You can't disable your own account.")
+    try:
+        user = store.update_user(user_id, changes)
+    except store.AccountError as exc:
+        return _error(str(exc), 404 if "not found" in str(exc) else 400)
+    if "role" in changes or "download_policy" in changes:
+        current_app.logger.info(
+            f"[AUTH] {account.get('username')} set '{user['username']}' to role={user['role']} "
+            f"policy={user['download_policy']} enabled={user['enabled']}"
+        )
+    return jsonify({"user": store.public_user(user), "message": f"Saved {user['username']}."})
+
+
+@accounts_bp.route("/api/users/<int:user_id>/password", methods=["POST"])
+async def set_user_password(user_id: int):
+    data = await _json_body()
+    user = store.get_user(user_id)
+    if user is None:
+        return _error("User not found.", 404)
+    try:
+        if data.get("remove"):
+            if not store.list_identities_for(user_id) and not core.proxy_enabled():
+                raise store.AccountError("Without a password this user could not sign in at all.")
+            store.set_password_hash(user_id, None)
+            message = f"Removed {user['username']}'s password."
+        else:
+            password = store.validate_password(data.get("password"))
+            password_hash = await asyncio.to_thread(store.hash_password, password)
+            keep = g.session_token if core.current_account().get("id") == user_id else None
+            store.set_password_hash(user_id, password_hash, keep_session_token=keep)
+            message = f"Set a new password for {user['username']} and signed them out elsewhere."
+    except store.AccountError as exc:
+        return _error(str(exc))
+    return jsonify({"status": "success", "message": message})
+
+
+@accounts_bp.route("/api/users/<int:user_id>/sessions/revoke", methods=["POST"])
+async def revoke_user_sessions(user_id: int):
+    keep = g.session_token if core.current_account().get("id") == user_id else None
+    revoked = store.revoke_user_sessions(user_id, keep_session_token=keep)
+    return jsonify({"status": "success", "revoked": revoked, "message": f"Signed out {revoked} session(s)."})
+
+
+@accounts_bp.route("/api/users/<int:user_id>/identities", methods=["POST"])
+async def link_user_identity(user_id: int):
+    data = await _json_body()
+    if store.get_user(user_id) is None:
+        return _error("User not found.", 404)
+    try:
+        store.link_identity(user_id, core.PROXY_PROVIDER, str(data.get("subject") or "").strip()[:255])
+    except store.AccountError as exc:
+        return _error(str(exc), 409)
+    return jsonify({"status": "success"})
+
+
+@accounts_bp.route("/api/users/<int:user_id>/identities", methods=["DELETE"])
+async def unlink_user_identity(user_id: int):
+    data = await _json_body()
+    removed = store.unlink_identity(user_id, core.PROXY_PROVIDER, str(data.get("subject") or ""))
+    return jsonify({"status": "success" if removed else "error"}), 200 if removed else 404
+
+
+@accounts_bp.route("/api/users/<int:user_id>", methods=["DELETE"])
+async def delete_user(user_id: int):
+    if core.current_account().get("id") == user_id:
+        return _error("You can't delete your own account.")
+    try:
+        user = store.get_user(user_id)
+        store.delete_user(user_id)
+    except store.AccountError as exc:
+        return _error(str(exc), 404 if "not found" in str(exc) else 400)
+    return jsonify({"status": "success", "message": f"Deleted {user['username']}."})
+
+
+# --------------------------------------------------------------------------- auth settings (admin)
+SETTING_KEYS = tuple(core.CONFIG_DEFAULTS)
+
+
+def _settings_payload() -> dict:
+    config = current_app.config
+    payload = {key: config.get(key, core.CONFIG_DEFAULTS[key]) for key in SETTING_KEYS}
+    payload["AUTH_ENABLED"] = core.auth_enabled()
+    payload["AUTH_PROXY_ENABLED"] = core._bool(payload["AUTH_PROXY_ENABLED"])
+    payload["AUTH_PROXY_AUTO_CREATE"] = core._bool(payload["AUTH_PROXY_AUTO_CREATE"])
+    payload["AUTH_DEFAULT_DOWNLOAD_POLICY"] = core.default_download_policy()
+    return {
+        "settings": payload,
+        "user_count": store.count_users(),
+        "admin_count": store.count_enabled_admins(),
+        "pending_requests": store.count_requests("pending"),
+        "your_address": request.remote_addr or "",
+        "webhook_header": core.WEBHOOK_TOKEN_HEADER,
+        "download_policies": [{"id": policy, "label": POLICY_LABELS[policy]} for policy in DOWNLOAD_POLICIES],
+    }
+
+
+@accounts_bp.route("/api/auth/settings", methods=["GET"])
+async def get_auth_settings():
+    return jsonify(_settings_payload())
+
+
+def _validate_settings(data: dict) -> dict:
+    changes: dict = {}
+    if "AUTH_SESSION_DAYS" in data:
+        try:
+            days = int(data["AUTH_SESSION_DAYS"])
+        except (TypeError, ValueError):
+            raise store.AccountError("Session length must be a whole number of days.")
+        if not 1 <= days <= 400:
+            raise store.AccountError("Session length must be between 1 and 400 days.")
+        changes["AUTH_SESSION_DAYS"] = days
+    for key in ("AUTH_PROXY_ENABLED", "AUTH_PROXY_AUTO_CREATE"):
+        if key in data:
+            changes[key] = bool(data[key])
+    if "AUTH_PROXY_HEADER" in data:
+        header = str(data["AUTH_PROXY_HEADER"] or "").strip()
+        if not HEADER_NAME_RE.match(header):
+            raise store.AccountError("The proxy header must be a plain header name such as Remote-User.")
+        changes["AUTH_PROXY_HEADER"] = header
+    if "AUTH_PROXY_TRUSTED_NETWORKS" in data:
+        networks = core.split_list(data["AUTH_PROXY_TRUSTED_NETWORKS"])
+        try:
+            core.parse_networks(networks)
+        except ValueError as exc:
+            raise store.AccountError(str(exc))
+        changes["AUTH_PROXY_TRUSTED_NETWORKS"] = ", ".join(networks)
+    if "AUTH_PROXY_LOGOUT_URL" in data:
+        url = str(data["AUTH_PROXY_LOGOUT_URL"] or "").strip()
+        if url and not re.match(r"^https?://", url, re.IGNORECASE):
+            raise store.AccountError("The proxy sign-out URL must start with http:// or https://.")
+        changes["AUTH_PROXY_LOGOUT_URL"] = url
+    if "AUTH_TRUSTED_ORIGINS" in data:
+        changes["AUTH_TRUSTED_ORIGINS"] = ", ".join(core.split_list(data["AUTH_TRUSTED_ORIGINS"]))
+    if "AUTH_DEFAULT_DOWNLOAD_POLICY" in data:
+        changes["AUTH_DEFAULT_DOWNLOAD_POLICY"] = normalize_policy(data["AUTH_DEFAULT_DOWNLOAD_POLICY"])
+
+    proxy_on = changes.get("AUTH_PROXY_ENABLED", core._bool(current_app.config.get("AUTH_PROXY_ENABLED")))
+    networks = changes.get("AUTH_PROXY_TRUSTED_NETWORKS", current_app.config.get("AUTH_PROXY_TRUSTED_NETWORKS"))
+    if proxy_on and not core.split_list(networks):
+        raise store.AccountError(
+            "List your reverse proxy's address under trusted proxies, otherwise anyone could send the header."
+        )
+    return changes
+
+
+@accounts_bp.route("/api/auth/settings", methods=["POST"])
+async def save_auth_settings():
+    """Change sign-in settings. Turning sign-in on needs an administrator to sign in as.
+
+    ``admin_username`` / ``admin_password`` either create that administrator or
+    must match an existing one; the browser making the change is then signed
+    in as them, so turning sign-in on never locks out the person doing it.
+    """
+    if _save_settings is None:
+        return _error("Settings storage is not available.", 500)
+    data = await _json_body()
+    try:
+        changes = _validate_settings(data)
+    except store.AccountError as exc:
+        return _error(str(exc))
+
+    sign_in_as = None
+    if "AUTH_ENABLED" in data:
+        enable = bool(data["AUTH_ENABLED"])
+        if enable and not core.auth_enabled():
+            username = str(data.get("admin_username") or "").strip()
+            password = str(data.get("admin_password") or "")
+            if not username or not password:
+                return _error("Enter the administrator username and password you'll sign in with.")
+            existing = store.get_user_by_username(username)
+            if existing is None:
+                try:
+                    password_hash = await asyncio.to_thread(store.hash_password, store.validate_password(password))
+                    sign_in_as = store.create_user(username, password_hash=password_hash, role=ROLE_ADMIN,
+                                                   download_policy="unrestricted")
+                except store.AccountError as exc:
+                    return _error(str(exc))
+            else:
+                sign_in_as = await asyncio.to_thread(store.verify_credentials, username, password)
+                if sign_in_as is None or sign_in_as["role"] != ROLE_ADMIN:
+                    return _error(f"'{username}' already exists; enter its password (it must be an administrator).", 403)
+        elif not enable and core.auth_enabled():
+            current_app.logger.warning(f"[AUTH] Sign-in turned off by {core.current_account().get('username')}")
+        changes["AUTH_ENABLED"] = enable
+        if enable:
+            changes["AUTH_WEBHOOK_TOKEN"] = core.ensure_webhook_token(dict(current_app.config))
+
+    if data.get("regenerate_webhook_token"):
+        changes["AUTH_WEBHOOK_TOKEN"] = core.ensure_webhook_token({})
+
+    await _save_settings(changes)
+    if sign_in_as is not None:
+        core.start_session(sign_in_as)
+        current_app.logger.info(f"[AUTH] Sign-in turned on; '{sign_in_as['username']}' signed in")
+    payload = _settings_payload()
+    payload["status"] = "success"
+    payload["message"] = "Sign-in settings saved."
+    payload["account"] = core.client_account_payload(core.current_account_or_none() if sign_in_as is None else sign_in_as)
+    return jsonify(payload)

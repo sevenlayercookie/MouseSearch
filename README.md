@@ -577,6 +577,72 @@ Watch data is stored in `DATA_PATH/watches.db`. The settings can also be set as 
 
 ---
 
+## Users, Sign-in & Book Requests
+
+Sign-in is **off by default**: MouseSearch works exactly as before, with everyone who can reach it acting as the administrator. Turn it on when you want password protection, or when you share MouseSearch with a household.
+
+### Turning sign-in on
+
+Open **Settings → Users**, switch on **Require sign-in**, enter the administrator username and password you'll use, and save. That account is created (or checked, if it already exists) and your browser is signed in as it, so you can't lock yourself out by turning sign-in on.
+
+For Docker you can also set `AUTH_ENABLED=true` plus `AUTH_ADMIN_USERNAME` / `AUTH_ADMIN_PASSWORD`; the administrator is created on first start while there are no accounts yet. If sign-in is on and no account exists, the sign-in page asks you to create the administrator.
+
+### Account types
+
+Each account has a role and, for users, a download setting. Everyone shares the one configured MAM account and torrent client.
+
+| Account | Can do |
+| --- | --- |
+| Administrator | Everything: settings, users, approvals, the MAM account panel, bonus-point purchases, watches |
+| User: *download anything* | Search and download directly |
+| User: *freeleech only* | Download freeleech torrents directly; request anything else |
+| User: *request everything* | Search and send requests |
+| Guest | Search and browse only |
+
+Non-administrators never see settings or stored credentials. When a user downloads, MouseSearch takes the download link and freeleech status from its own MAM results rather than from the browser, ignores custom destination paths, and never spends a wedge unless the account is set to *download anything*. MAM cookies are only ever sent to MAM.
+
+### Book requests
+
+Users who can't download a torrent directly see **Request** instead of **Download**. Requests (with an optional note) appear under **Book requests** for administrators, with a badge for pending ones. **Approve** sends the torrent to the client through the normal download path, and **Approve with wedge** spends a freeleech wedge on it. Requesters are notified live when their request is approved or declined, and **My requests** shows the download's progress. Downloads record who requested and approved them in `database.json`.
+
+### Reverse proxy sign-in (Authelia, Authentik, oauth2-proxy, …)
+
+If a reverse proxy already signs people in, MouseSearch can trust the username header it sends. In **Settings → Users → Reverse proxy sign-in**, turn it on, set the header (default `Remote-User`) and list the proxy's address under **Trusted proxy addresses** (an IP or CIDR range, e.g. `172.18.0.0/16` for a Docker network). Headers from any other address are ignored, so nobody can sign in by sending the header themselves.
+
+A proxy username signs into the MouseSearch account with the same name, or one you've linked to it in the user editor. Optionally, accounts can be created automatically on first sign-in with the default download setting. The proxy only says *who* someone is; their role and download setting still come from MouseSearch. Password sign-in keeps working alongside it.
+
+### Torrent-client webhooks
+
+With sign-in on, calls to `/organize` (for example a torrent client's "run on completion" command) need the token shown under **Settings → Users → Webhooks**:
+
+```
+curl -X POST "http://mousesearch:5000/organize/%I?token=<token>"
+```
+
+The token can also be sent as an `X-MouseSearch-Token` header.
+
+### Locked out?
+
+Run these where MouseSearch's data lives (in Docker, `docker exec -it mousesearch python -m accounts …`):
+
+```bash
+python -m accounts list                     # list accounts
+python -m accounts reset-password admin     # set a new password (also re-enables the account)
+python -m accounts create-admin newadmin    # add another administrator
+python -m accounts disable-auth             # turn sign-in off, then restart MouseSearch
+```
+
+### Security notes
+
+- Passwords are hashed with scrypt; sign-in sessions are stored server-side and can be signed out per user. Changing a password or disabling an account signs it out everywhere.
+- Repeated failed sign-ins are throttled per address and per username.
+- The session cookie is `HttpOnly` and `SameSite=Lax` (and `Secure` over HTTPS), and state-changing requests must come from MouseSearch's own address. Behind a proxy that rewrites the `Host` header, forward `X-Forwarded-Host` or list your address under **Extra trusted addresses** (`AUTH_TRUSTED_ORIGINS`).
+- Accounts live in `DATA_PATH/users.db`.
+
+Sign-in settings can also be set as environment variables (values saved from the UI take precedence): `AUTH_ENABLED`, `AUTH_SESSION_DAYS` (default `30`), `AUTH_DEFAULT_DOWNLOAD_POLICY` (`unrestricted`, `freeleech` or `approval`; default `approval`), `AUTH_PROXY_ENABLED`, `AUTH_PROXY_HEADER`, `AUTH_PROXY_TRUSTED_NETWORKS`, `AUTH_PROXY_AUTO_CREATE`, `AUTH_PROXY_LOGOUT_URL`, `AUTH_TRUSTED_ORIGINS`.
+
+---
+
 ## Feature Roadmap
 
 Planned features and enhancements for future releases:

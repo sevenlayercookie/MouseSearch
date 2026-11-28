@@ -1,0 +1,609 @@
+"""Accounts: store, permissions, the request gate, download policy and book requests.
+
+Everything that would reach MyAnonaMouse or a torrent client is patched out.
+"""
+import asyncio
+import tempfile
+import unittest
+from datetime import timedelta
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import app as app_module
+from accounts import book_requests, core, store
+from accounts.permissions import direct_download_decision
+
+PASSWORD = "correct horse"
+MAM = "https://mam.example"
+SAME_ORIGIN = {"Origin": "http://localhost"}
+
+
+def mam_result(tid="101", *, free=0, title="Free Book", author="Some Author"):
+    return {
+        "id": tid, "title": title, "author_info": author, "narrator_info": "", "size": "300 MiB",
+        "main_cat": "13", "catname": "Audiobooks - Fantasy", "filetype": "m4b", "series_info": "",
+        "free": free, "personal_freeleech": 0, "fl_vip": 0,
+        "download_link": f"{MAM}/tor/download.php/abc?tid={tid}",
+    }
+
+
+class StoreTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        store.configure(Path(self.tmp.name) / "users.db")
+
+    def tearDown(self):
+        store.close()
+        self.tmp.cleanup()
+
+    def test_credentials_are_case_insensitive_on_username_only(self):
+        user = store.create_user("Alice", password=PASSWORD)
+        self.assertEqual(store.verify_credentials("alice", PASSWORD)["id"], user["id"])
+        self.assertIsNone(store.verify_credentials("alice", PASSWORD.upper()))
+        self.assertIsNone(store.verify_credentials("nobody", PASSWORD))
+        with self.assertRaises(store.AccountError):
+            store.create_user("ALICE", password=PASSWORD)
+        self.assertNotIn(PASSWORD, store.get_user(user["id"])["password_hash"])
+
+    def test_rejects_weak_passwords_and_odd_usernames(self):
+        with self.assertRaises(store.AccountError):
+            store.create_user("bob", password="short")
+        with self.assertRaises(store.AccountError):
+            store.create_user("../bob", password=PASSWORD)
+
+    def test_disabled_users_cannot_sign_in(self):
+        admin = store.create_user("admin", password=PASSWORD, role="admin")
+        user = store.create_user("kid", password=PASSWORD)
+        token = store.create_session(user["id"], lifetime=timedelta(days=1))
+        store.update_user(user["id"], {"enabled": False})
+        self.assertIsNone(store.verify_credentials("kid", PASSWORD))
+        self.assertIsNone(store.resolve_session(token))
+        self.assertIsNotNone(store.verify_credentials("admin", PASSWORD))
+        self.assertEqual(admin["role"], "admin")
+
+    def test_last_administrator_cannot_be_removed(self):
+        admin = store.create_user("admin", password=PASSWORD, role="admin")
+        for change in ({"role": "user"}, {"enabled": False}):
+            with self.assertRaises(store.AccountError):
+                store.update_user(admin["id"], change)
+        with self.assertRaises(store.AccountError):
+            store.delete_user(admin["id"])
+        store.create_user("second", password=PASSWORD, role="admin")
+        store.update_user(admin["id"], {"role": "user"})  # fine now
+
+    def test_sessions_expire_and_password_change_signs_out_other_devices(self):
+        user = store.create_user("alice", password=PASSWORD)
+        expired = store.create_session(user["id"], lifetime=timedelta(seconds=-1))
+        here = store.create_session(user["id"], lifetime=timedelta(days=1))
+        elsewhere = store.create_session(user["id"], lifetime=timedelta(days=1))
+        self.assertIsNone(store.resolve_session(expired))
+        self.assertIsNone(store.resolve_session("not-a-token"))
+        store.set_password(user["id"], "another password", keep_session_token=here)
+        self.assertIsNotNone(store.resolve_session(here))
+        self.assertIsNone(store.resolve_session(elsewhere))
+
+    def test_session_tokens_are_not_stored_in_clear(self):
+        user = store.create_user("alice", password=PASSWORD)
+        token = store.create_session(user["id"], lifetime=timedelta(days=1))
+        rows = store._get_conn().execute("SELECT token_hash FROM sessions").fetchall()
+        self.assertNotIn(token, [row[0] for row in rows])
+
+    def test_requests_deduplicate_and_only_change_once(self):
+        user = store.create_user("alice", password=PASSWORD)
+        first = store.create_request(user, {"id": "5", "title": "Book"})
+        again = store.create_request(user, {"id": "5", "title": "Book"})
+        self.assertEqual(first["id"], again["id"])
+        self.assertIsNotNone(store.update_request(first["id"], expected_status="pending", status="approved"))
+        self.assertIsNone(store.update_request(first["id"], expected_status="pending", status="rejected"))
+        self.assertEqual(store.get_request(first["id"])["status"], "approved")
+
+    def test_deleting_a_user_keeps_their_request_history(self):
+        store.create_user("admin", password=PASSWORD, role="admin")
+        user = store.create_user("alice", password=PASSWORD)
+        item = store.create_request(user, {"id": "5", "title": "Book"})
+        store.delete_user(user["id"])
+        kept = store.get_request(item["id"])
+        self.assertIsNone(kept["user_id"])
+        self.assertEqual(kept["username"], "alice")
+
+
+class PermissionTests(unittest.TestCase):
+    def test_download_decisions(self):
+        cases = [
+            ("admin", "approval", False, True),
+            ("user", "unrestricted", False, True),
+            ("user", "freeleech", True, True),
+            ("user", "freeleech", False, False),
+            ("user", "approval", True, False),
+            ("guest", "unrestricted", True, False),
+        ]
+        for role, policy, is_free, expected in cases:
+            with self.subTest(role=role, policy=policy, is_free=is_free):
+                allowed, _ = direct_download_decision({"role": role, "download_policy": policy}, is_free=is_free)
+                self.assertEqual(allowed, expected)
+
+
+class AppAuthTestCase(unittest.IsolatedAsyncioTestCase):
+    """Runs the real app with sign-in on, a temporary user database and no network."""
+
+    auth_enabled = True
+
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        store.configure(Path(self.tmp.name) / "users.db")
+        core.login_throttle.reset()
+        app_module.trusted_search_results.clear()
+        self.app = app_module.app
+        self.app.secret_key = "test-secret-key"
+        base = app_module.load_config()
+        base.update({
+            "MAM_API_URL": MAM,
+            "AUTH_ENABLED": self.auth_enabled,
+            "AUTH_PROXY_ENABLED": False,
+            "AUTH_WEBHOOK_TOKEN": "hook-token",
+            "WATCHES_ENABLED": True,
+            "MAM_ID": "secret-mam-cookie",
+            "TORRENT_CLIENT_PASSWORD": "secret-client-password",
+        })
+        self.config_patch = patch.dict(self.app.config, base)
+        self.config_patch.start()
+        self.patches = [
+            patch.object(app_module, "torrent_client", None),
+            patch.object(app_module, "save_config", lambda config: None),
+            patch.object(app_module, "watch_mam_search", AsyncMock(return_value=[])),
+            patch.object(app_module, "fetch_mam_json_load", AsyncMock(return_value={})),
+            patch.object(app_module, "add_torrent_to_client",
+                         AsyncMock(return_value=({"message": "Added", "hash": "ab" * 20}, 200))),
+        ]
+        for p in self.patches:
+            p.start()
+        self.admin = store.create_user("admin", password=PASSWORD, role="admin", download_policy="unrestricted")
+        self.client = self.app.test_client()
+
+    async def asyncTearDown(self):
+        for p in reversed(self.patches):
+            p.stop()
+        self.config_patch.stop()
+        store.close()
+        self.tmp.cleanup()
+
+    def add_user(self, name, *, role="user", policy="approval"):
+        return store.create_user(name, password=PASSWORD, role=role, download_policy=policy)
+
+    async def sign_in(self, username, client=None):
+        client = client or self.client
+        response = await client.post("/login", json={"username": username, "password": PASSWORD}, headers=SAME_ORIGIN)
+        self.assertEqual(response.status_code, 200, await response.get_data(as_text=True))
+        return client
+
+    def remember(self, **kwargs):
+        app_module.remember_search_result(mam_result(**kwargs), vip_active=False)
+
+    @property
+    def add_mock(self) -> AsyncMock:
+        return app_module.add_torrent_to_client
+
+
+class SignInTests(AppAuthTestCase):
+    async def test_pages_redirect_and_apis_answer_401_until_signed_in(self):
+        page = await self.client.get("/", headers={"Accept": "text/html"})
+        self.assertEqual(page.status_code, 302)
+        self.assertIn("/login", page.headers["Location"])
+        api = await self.client.get("/api/requests")
+        self.assertEqual(api.status_code, 401)
+        self.assertEqual(api.headers["X-MouseSearch-Auth"], "login-required")
+        self.assertEqual((await self.client.get("/login")).status_code, 200)
+        self.assertEqual((await self.client.get("/static/style.css")).status_code, 200)
+
+    async def test_sign_in_and_out(self):
+        wrong = await self.client.post("/login", json={"username": "admin", "password": "nope"}, headers=SAME_ORIGIN)
+        self.assertEqual(wrong.status_code, 401)
+        await self.sign_in("admin")
+        me = await (await self.client.get("/api/account/me")).get_json()
+        self.assertEqual(me["account"]["username"], "admin")
+        self.assertIn("admin", me["account"]["capabilities"])
+        await self.client.post("/logout", headers={**SAME_ORIGIN, "Accept": "application/json"})
+        self.assertEqual((await self.client.get("/api/requests")).status_code, 401)
+
+    async def test_form_sign_in_only_redirects_to_this_site(self):
+        response = await self.client.post(
+            "/login", form={"username": "admin", "password": PASSWORD, "next": "//evil.example/x"}, headers=SAME_ORIGIN
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers["Location"], "/")
+
+    async def test_repeated_failures_are_throttled(self):
+        for _ in range(core.login_throttle.max_per_user):
+            await self.client.post("/login", json={"username": "admin", "password": "nope"}, headers=SAME_ORIGIN)
+        blocked = await self.client.post("/login", json={"username": "admin", "password": PASSWORD}, headers=SAME_ORIGIN)
+        self.assertEqual(blocked.status_code, 429)
+
+    async def test_cross_site_posts_are_refused(self):
+        await self.sign_in("admin")
+        foreign = await self.client.post("/api/requests", json={"id": "1"}, headers={"Origin": "https://evil.example"})
+        self.assertEqual(foreign.status_code, 403)
+        null_origin = await self.client.post("/logout", headers={"Origin": "null"})
+        self.assertEqual(null_origin.status_code, 403)
+
+    async def test_forwarded_host_and_trusted_origins_are_accepted(self):
+        await self.sign_in("admin")
+        forwarded = await self.client.post(
+            "/update_results_sort_mode", json={"sort_mode": "title_asc"},
+            headers={"Origin": "https://books.example.com", "X-Forwarded-Host": "books.example.com"},
+        )
+        self.assertEqual(forwarded.status_code, 200)
+        self.app.config["AUTH_TRUSTED_ORIGINS"] = "https://other.example.com"
+        trusted = await self.client.post(
+            "/update_results_sort_mode", json={"sort_mode": "title_asc"},
+            headers={"Origin": "https://other.example.com"},
+        )
+        self.assertEqual(trusted.status_code, 200)
+
+    async def test_disabling_a_user_ends_their_session(self):
+        user = self.add_user("kid")
+        client = await self.sign_in("kid", self.app.test_client())
+        self.assertEqual((await client.get("/api/requests")).status_code, 200)
+        store.update_user(user["id"], {"enabled": False})
+        self.assertEqual((await client.get("/api/requests")).status_code, 401)
+
+    async def test_first_run_setup_creates_the_administrator(self):
+        store.close()  # start from an empty user database
+        store.configure(Path(self.tmp.name) / "empty.db")
+        page = await self.client.get("/login")
+        self.assertIn("Create the administrator account", await page.get_data(as_text=True))
+        response = await self.client.post(
+            "/setup", form={"username": "owner", "password": PASSWORD, "password_confirm": PASSWORD},
+            headers=SAME_ORIGIN,
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(store.get_user_by_username("owner")["role"], "admin")
+        again = await self.app.test_client().post(
+            "/setup", form={"username": "intruder", "password": PASSWORD, "password_confirm": PASSWORD},
+            headers=SAME_ORIGIN,
+        )
+        self.assertEqual(again.status_code, 409)
+
+
+class AuthorizationTests(AppAuthTestCase):
+    async def test_non_administrators_are_kept_out_of_admin_endpoints(self):
+        self.add_user("kid", policy="unrestricted")
+        client = await self.sign_in("kid")
+        for method, path in [
+            ("GET", "/api/users"), ("GET", "/api/auth/settings"), ("POST", "/update_settings"),
+            ("GET", "/api/settings"), ("GET", "/mam/user_data"), ("POST", "/mam/buy_vip"),
+            ("POST", "/mam/buy_wedge"), ("POST", "/mam/buy_upload"), ("GET", "/api/watches"),
+            ("POST", "/kindle/send"), ("POST", "/organize"), ("POST", "/calculate_hash"),
+            ("GET", "/system/public_ip"), ("POST", "/api/requests/1/approve"),
+            ("POST", "/hardcover/user-book/status"),
+        ]:
+            with self.subTest(path=path):
+                response = await client.open(path, method=method, json={}, headers=SAME_ORIGIN)
+                self.assertEqual(response.status_code, 403)
+
+    async def test_unlisted_endpoints_default_to_administrators_only(self):
+        listed = set(core.ENDPOINT_CAPABILITIES)
+        unlisted = {rule.endpoint for rule in self.app.url_map.iter_rules()} - listed
+        self.assertIn("update_settings", unlisted)
+        self.assertNotIn("index", unlisted)
+
+    async def test_guests_can_browse_but_not_request(self):
+        self.add_user("visitor", role="guest")
+        client = await self.sign_in("visitor")
+        self.assertEqual((await client.get("/api/requests")).status_code, 200)
+        self.remember(tid="101", free=1)
+        add = await client.post("/client/add", json={"id": "101"}, headers=SAME_ORIGIN)
+        self.assertEqual(add.status_code, 403)
+        request = await client.post("/api/requests", json={"id": "101"}, headers=SAME_ORIGIN)
+        self.assertEqual(request.status_code, 403)
+
+    async def test_webhook_token_or_admin_session_can_organize(self):
+        organize = AsyncMock(return_value=(True, "ok"))
+        with patch.object(app_module, "_perform_organization", organize):
+            self.assertEqual((await self.client.post("/organize/" + "ab" * 20)).status_code, 401)
+            ok = await self.client.post("/organize/" + "ab" * 20 + "?token=hook-token")
+            self.assertEqual(ok.status_code, 200)
+            header = await self.client.post("/organize/" + "ab" * 20, headers={"X-MouseSearch-Token": "hook-token"})
+            self.assertEqual(header.status_code, 200)
+            bad = await self.client.post("/organize/" + "ab" * 20 + "?token=wrong")
+            self.assertEqual(bad.status_code, 401)
+
+    async def test_page_for_users_has_no_secrets_or_admin_panels(self):
+        self.add_user("kid")
+        client = await self.sign_in("kid")
+        with patch.object(app_module, "preload_hardcover_user_book_cache", AsyncMock()):
+            html = await (await client.get("/")).get_data(as_text=True)
+        for secret in ("secret-mam-cookie", "secret-client-password", "hook-token"):
+            self.assertNotIn(secret, html)
+        self.assertNotIn('id="settingsOffcanvas"', html)
+        self.assertNotIn('id="mamAccordion"', html)
+        self.assertNotIn('id="watchesOffcanvas"', html)
+        self.assertIn('id="requestsOffcanvas"', html)
+
+    async def test_page_for_administrators_keeps_settings(self):
+        await self.sign_in("admin")
+        with patch.object(app_module, "preload_hardcover_user_book_cache", AsyncMock()):
+            html = await (await self.client.get("/")).get_data(as_text=True)
+        self.assertIn('id="settingsOffcanvas"', html)
+        self.assertIn('id="users-pane"', html)
+
+    async def test_display_preferences_are_per_user_for_non_administrators(self):
+        self.add_user("kid")
+        client = await self.sign_in("kid")
+        shared = self.app.config["RESULTS_SORT_MODE"]
+        response = await client.post("/update_results_sort_mode", json={"sort_mode": "title_desc"}, headers=SAME_ORIGIN)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.app.config["RESULTS_SORT_MODE"], shared)
+        self.assertEqual(store.get_user_by_username("kid")["prefs"]["RESULTS_SORT_MODE"], "title_desc")
+
+
+class DownloadPolicyTests(AppAuthTestCase):
+    async def test_approval_users_must_request(self):
+        self.add_user("kid", policy="approval")
+        client = await self.sign_in("kid")
+        self.remember(tid="101", free=1)
+        response = await client.post("/client/add", json={"id": "101"}, headers=SAME_ORIGIN)
+        body = await response.get_json()
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(body["status"], "request_required")
+        self.assertTrue(body["can_request"])
+        self.add_mock.assert_not_awaited()
+
+    async def test_freeleech_users_download_free_torrents_using_server_data(self):
+        self.add_user("kid", policy="freeleech")
+        client = await self.sign_in("kid")
+        self.remember(tid="101", free=1)
+        response = await client.post("/client/add", headers=SAME_ORIGIN, json={
+            "id": "101",
+            "torrent_url": "https://attacker.example/steal",
+            "custom_destination_path": "/etc",
+            "custom_relative_path": "../../root",
+            "use_personal_freeleech": True,
+            "title": "Spoofed title",
+        })
+        self.assertEqual(response.status_code, 200, await response.get_data(as_text=True))
+        payload = self.add_mock.await_args.args[0]
+        self.assertEqual(payload["torrent_url"], f"{MAM}/tor/download.php/abc?tid=101")
+        self.assertEqual(payload["title"], "Free Book")
+        self.assertNotIn("custom_destination_path", payload)
+        self.assertNotIn("custom_relative_path", payload)
+        self.assertFalse(payload["use_personal_freeleech"])
+        self.assertEqual(payload["added_by"], "kid")
+        self.assertFalse(self.add_mock.await_args.kwargs["allow_auto_personal_freeleech"])
+
+    async def test_freeleech_users_cannot_fake_freeleech(self):
+        self.add_user("kid", policy="freeleech")
+        client = await self.sign_in("kid")
+        self.remember(tid="102", free=0)
+        response = await client.post("/client/add", json={"id": "102", "free": 1, "personal_freeleech": 1},
+                                     headers=SAME_ORIGIN)
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual((await response.get_json())["status"], "request_required")
+
+    async def test_unknown_torrents_are_refused(self):
+        self.add_user("kid", policy="unrestricted")
+        client = await self.sign_in("kid")
+        app_module.watch_mam_search.return_value = [mam_result(tid="999")]  # MAM ignored the id filter
+        response = await client.post("/client/add", json={"id": "103"}, headers=SAME_ORIGIN)
+        self.assertEqual(response.status_code, 502)
+        self.add_mock.assert_not_awaited()
+
+    async def test_lookup_falls_back_to_mam_by_id(self):
+        self.add_user("kid", policy="unrestricted")
+        client = await self.sign_in("kid")
+        app_module.watch_mam_search.return_value = [mam_result(tid="104")]
+        response = await client.post("/client/add", json={"id": "104"}, headers=SAME_ORIGIN)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(app_module.watch_mam_search.await_args.args[0]["tor[id]"], "104")
+
+    async def test_insufficient_buffer_becomes_a_request_for_users(self):
+        self.add_user("kid", policy="unrestricted")
+        client = await self.sign_in("kid")
+        self.remember(tid="105")
+        self.add_mock.return_value = ({"status": "insufficient_buffer", "message": "low"}, 400)
+        response = await client.post("/client/add", json={"id": "105"}, headers=SAME_ORIGIN)
+        self.assertEqual((await response.get_json())["status"], "request_required")
+
+    async def test_administrators_download_unchanged(self):
+        await self.sign_in("admin")
+        payload = {"id": "106", "torrent_url": f"{MAM}/x", "custom_destination_path": "/books"}
+        response = await self.client.post("/client/add", json=payload, headers=SAME_ORIGIN)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.add_mock.await_args.args[0], payload)
+
+
+class BookRequestTests(AppAuthTestCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.notify = AsyncMock()
+        book_requests.configure(
+            lookup_torrent=app_module.lookup_mam_torrent,
+            download=app_module.download_requested_torrent,
+            notify=self.notify,
+        )
+        self.kid = self.add_user("kid")
+        self.kid_client = await self.sign_in("kid", self.app.test_client())
+        self.remember(tid="201", free=0, title="Wanted Book")
+
+    async def asyncTearDown(self):
+        book_requests.configure(
+            lookup_torrent=app_module.lookup_mam_torrent,
+            download=app_module.download_requested_torrent,
+            notify=app_module.broadcast_payload,
+        )
+        await super().asyncTearDown()
+
+    async def create(self):
+        response = await self.kid_client.post(
+            "/api/requests", json={"id": "201", "title": "Spoofed", "note": "please"}, headers=SAME_ORIGIN
+        )
+        self.assertEqual(response.status_code, 201, await response.get_data(as_text=True))
+        return (await response.get_json())["request"]
+
+    async def test_request_approve_flow(self):
+        item = await self.create()
+        self.assertEqual(item["title"], "Wanted Book")
+        self.assertTrue(any(c.kwargs.get("admins") for c in self.notify.await_args_list))
+
+        admin = await self.sign_in("admin", self.app.test_client())
+        listing = await (await admin.get("/api/requests?status=pending")).get_json()
+        self.assertEqual(listing["pending_count"], 1)
+        self.assertEqual(listing["requests"][0]["username"], "kid")
+
+        approved = await admin.post(f"/api/requests/{item['id']}/approve", json={}, headers=SAME_ORIGIN)
+        self.assertEqual(approved.status_code, 200, await approved.get_data(as_text=True))
+        payload = self.add_mock.await_args.args[0]
+        self.assertEqual(payload["torrent_url"], f"{MAM}/tor/download.php/abc?tid=201")
+        self.assertEqual(payload["added_by"], "kid")
+        self.assertEqual(payload["approved_by"], "admin")
+        stored = store.get_request(item["id"])
+        self.assertEqual(stored["status"], "approved")
+        self.assertEqual(stored["torrent_hash"], "ab" * 20)
+        self.assertTrue(any(c.kwargs.get("user_ids") == {self.kid["id"]} for c in self.notify.await_args_list))
+
+        twice = await admin.post(f"/api/requests/{item['id']}/approve", json={}, headers=SAME_ORIGIN)
+        self.assertEqual(twice.status_code, 409)
+        self.assertEqual(self.add_mock.await_count, 1)
+
+    async def test_failed_download_leaves_request_pending(self):
+        item = await self.create()
+        self.add_mock.return_value = ({"status": "insufficient_buffer", "message": "Insufficient buffer"}, 400)
+        admin = await self.sign_in("admin", self.app.test_client())
+        response = await admin.post(f"/api/requests/{item['id']}/approve", json={}, headers=SAME_ORIGIN)
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(store.get_request(item["id"])["status"], "pending")
+
+    async def test_reject_and_cancel(self):
+        item = await self.create()
+        other = self.add_user("sibling")
+        sibling = await self.sign_in("sibling", self.app.test_client())
+        self.assertEqual((await sibling.post(f"/api/requests/{item['id']}/cancel", headers=SAME_ORIGIN)).status_code, 404)
+        mine = await (await sibling.get("/api/requests")).get_json()
+        self.assertEqual(mine["requests"], [])
+        self.assertIsNotNone(other)
+
+        self.assertEqual((await self.kid_client.post(f"/api/requests/{item['id']}/cancel", headers=SAME_ORIGIN)).status_code, 200)
+        self.assertEqual(store.get_request(item["id"])["status"], "cancelled")
+
+        second = await self.create()
+        admin = await self.sign_in("admin", self.app.test_client())
+        rejected = await admin.post(f"/api/requests/{second['id']}/reject", json={"note": "not now"}, headers=SAME_ORIGIN)
+        self.assertEqual(rejected.status_code, 200)
+        self.assertEqual(store.get_request(second["id"])["decision_note"], "not now")
+
+    async def test_duplicate_requests_return_the_existing_one(self):
+        first = await self.create()
+        again = await self.kid_client.post("/api/requests", json={"id": "201"}, headers=SAME_ORIGIN)
+        self.assertEqual(again.status_code, 200)
+        self.assertEqual((await again.get_json())["request"]["id"], first["id"])
+
+
+class ProxyAuthTests(AppAuthTestCase):
+    PROXY = {"scope_base": {"client": ("172.18.0.5", 40000)}}
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.app.config.update({
+            "AUTH_PROXY_ENABLED": True,
+            "AUTH_PROXY_HEADER": "Remote-User",
+            "AUTH_PROXY_TRUSTED_NETWORKS": "172.18.0.0/16",
+        })
+
+    async def test_trusted_proxy_header_signs_in_and_links_identity(self):
+        self.add_user("kid")
+        response = await self.client.get("/api/account/me", headers={"Remote-User": "Kid"}, **self.PROXY)
+        body = await response.get_json()
+        self.assertEqual(body["account"]["username"], "kid")
+        self.assertEqual(body["account"]["auth_method"], "proxy")
+        self.assertEqual(store.list_identities_for(store.get_user_by_username("kid")["id"])[0]["subject"], "Kid")
+
+    async def test_header_from_untrusted_address_is_ignored(self):
+        self.add_user("kid")
+        self.app.config["AUTH_PROXY_TRUSTED_NETWORKS"] = "10.9.9.0/24"
+        response = await self.client.get("/api/requests", headers={"Remote-User": "kid"}, **self.PROXY)
+        self.assertEqual(response.status_code, 401)
+
+    async def test_unknown_proxy_users_are_refused_or_created(self):
+        refused = await self.client.get("/api/requests", headers={"Remote-User": "stranger"}, **self.PROXY)
+        self.assertEqual(refused.status_code, 403)
+        self.app.config["AUTH_PROXY_AUTO_CREATE"] = True
+        self.app.config["AUTH_DEFAULT_DOWNLOAD_POLICY"] = "freeleech"
+        created = await self.client.get("/api/requests", headers={"Remote-User": "stranger"}, **self.PROXY)
+        self.assertEqual(created.status_code, 200)
+        user = store.get_user_by_username("stranger")
+        self.assertEqual((user["role"], user["download_policy"], user["has_password"]), ("user", "freeleech", False))
+
+
+class AuthSettingsTests(AppAuthTestCase):
+    auth_enabled = False
+
+    async def test_everything_open_while_sign_in_is_off(self):
+        self.assertEqual((await self.client.get("/api/users")).status_code, 200)
+        me = await (await self.client.get("/api/account/me")).get_json()
+        self.assertFalse(me["auth_enabled"])
+        self.assertIn("admin", me["account"]["capabilities"])
+
+    async def test_turning_sign_in_on_needs_and_signs_in_an_administrator(self):
+        missing = await self.client.post("/api/auth/settings", json={"AUTH_ENABLED": True})
+        self.assertEqual(missing.status_code, 400)
+        wrong = await self.client.post("/api/auth/settings", json={
+            "AUTH_ENABLED": True, "admin_username": "admin", "admin_password": "wrong password"})
+        self.assertEqual(wrong.status_code, 403)
+        ok = await self.client.post("/api/auth/settings", json={
+            "AUTH_ENABLED": True, "admin_username": "owner", "admin_password": PASSWORD})
+        self.assertEqual(ok.status_code, 200, await ok.get_data(as_text=True))
+        self.assertTrue(self.app.config["AUTH_ENABLED"])
+        self.assertTrue(self.app.config["AUTH_WEBHOOK_TOKEN"])
+        me = await (await self.client.get("/api/account/me")).get_json()
+        self.assertEqual(me["account"]["username"], "owner")
+        self.assertEqual(store.get_user_by_username("owner")["role"], "admin")
+
+    async def test_proxy_needs_trusted_addresses(self):
+        response = await self.client.post("/api/auth/settings", json={"AUTH_PROXY_ENABLED": True,
+                                                                      "AUTH_PROXY_TRUSTED_NETWORKS": ""})
+        self.assertEqual(response.status_code, 400)
+        bad = await self.client.post("/api/auth/settings", json={"AUTH_PROXY_TRUSTED_NETWORKS": "not-an-ip"})
+        self.assertEqual(bad.status_code, 400)
+
+    async def test_update_settings_form_cannot_change_sign_in(self):
+        saved = []
+        with patch.object(app_module, "save_config", saved.append), \
+                patch.object(app_module, "load_new_app_config", AsyncMock()):
+            await self.client.post("/update_settings", form={"AUTH_ENABLED": "true", "AUTH_WEBHOOK_TOKEN": "x"})
+        self.assertFalse(saved[0]["AUTH_ENABLED"])
+        self.assertEqual(saved[0]["AUTH_WEBHOOK_TOKEN"], "hook-token")
+
+
+class EventAudienceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_events_reach_only_their_audience(self):
+        admin_q, user_q, other_q = asyncio.Queue(), asyncio.Queue(), asyncio.Queue()
+        viewers = {admin_q: {"user_id": 1, "admin": True}, user_q: {"user_id": 2, "admin": False},
+                   other_q: {"user_id": 3, "admin": False}}
+        with patch.object(app_module, "connected_websockets", set(viewers)), \
+                patch.object(app_module, "sse_viewers", viewers):
+            await app_module.broadcast_payload({"event": "torrent-progress"})
+            await app_module.broadcast_payload({"event": "mam-stats", "data": {}})
+            await app_module.broadcast_payload({"event": "toast"}, user_ids={2})
+            await app_module.broadcast_toast("admins only", admins=True)
+        self.assertEqual(admin_q.qsize(), 3)
+        self.assertEqual(user_q.qsize(), 2)
+        self.assertEqual(other_q.qsize(), 1)
+
+
+class OutboundRequestTests(unittest.TestCase):
+    def test_mam_cookies_only_go_to_mam(self):
+        with patch.dict(app_module.app.config, {"MAM_API_URL": "https://www.myanonamouse.net"}):
+            self.assertTrue(app_module.is_mam_host("https://cdn.myanonamouse.net/t/p/1.webp"))
+            self.assertFalse(app_module.is_mam_host("https://myanonamouse.net.evil.example/x"))
+            self.assertFalse(app_module.is_mam_host("https://assets.hardcover.app/x.jpg"))
+
+    def test_members_cannot_proxy_lan_addresses(self):
+        allowed = app_module.thumbnail_url_allowed_for_member
+        self.assertTrue(allowed("https://assets.hardcover.app/x.jpg"))
+        for url in ("http://192.168.1.1/admin", "http://localhost:8080/", "http://router/", "file:///etc/passwd",
+                    "http://[::1]/", "http://nas.local/x"):
+            with self.subTest(url=url):
+                self.assertFalse(allowed(url))
+
+
+if __name__ == "__main__":
+    unittest.main()

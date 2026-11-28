@@ -1,0 +1,70 @@
+<div class="modal fade" id="userEditModal" tabindex="-1" aria-labelledby="userEditModalLabel" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <form class="modal-content" id="user-edit-form" autocomplete="off" novalidate>
+      <div class="modal-header">
+        <h5 class="modal-title" id="userEditModalLabel">Add user</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="user-edit-id">
+        <div class="form-floating mb-2">
+          <input type="text" class="form-control" id="user-edit-username" placeholder="Username" required
+            autocapitalize="none" spellcheck="false" autocomplete="off">
+          <label for="user-edit-username">Username</label>
+        </div>
+        <div class="form-floating mb-2">
+          <input type="text" class="form-control" id="user-edit-display-name" placeholder="Display name">
+          <label for="user-edit-display-name">Display name (optional)</label>
+        </div>
+        <div class="row g-2 mb-2">
+          <div class="col-sm-5">
+            <div class="form-floating">
+              <select class="form-select" id="user-edit-role"></select>
+              <label for="user-edit-role">Role</label>
+            </div>
+          </div>
+          <div class="col-sm-7">
+            <div class="form-floating">
+              <select class="form-select" id="user-edit-policy"></select>
+              <label for="user-edit-policy">Downloads</label>
+            </div>
+          </div>
+        </div>
+        <div class="form-text mb-3" id="user-edit-role-help"></div>
+
+        <div class="form-floating mb-1">
+          <input type="password" class="form-control" id="user-edit-password" placeholder="Password" autocomplete="new-password">
+          <label for="user-edit-password" id="user-edit-password-label">Password</label>
+        </div>
+        <div class="form-text mb-3" id="user-edit-password-help">At least 8 characters.</div>
+
+        <div class="form-floating mb-1">
+          <input type="text" class="form-control" id="user-edit-proxy-subject" placeholder="Proxy username"
+            autocapitalize="none" spellcheck="false">
+          <label for="user-edit-proxy-subject">Reverse proxy username (optional)</label>
+        </div>
+        <div class="form-text mb-3">
+          Links this account to the name your reverse proxy sends, if it differs from the username.
+        </div>
+        <div id="user-edit-identities" class="small mb-2"></div>
+
+        <div class="form-check form-switch" id="user-edit-enabled-row">
+          <input class="form-check-input" type="checkbox" role="switch" id="user-edit-enabled" checked>
+          <label class="form-check-label" for="user-edit-enabled">Account enabled</label>
+        </div>
+        <div class="alert alert-danger small mt-3 mb-0 d-none" id="user-edit-error" role="alert"></div>
+      </div>
+      <div class="modal-footer justify-content-between">
+        <div class="d-flex gap-2">
+          <button type="button" class="btn btn-outline-danger btn-sm d-none" id="user-edit-delete">
+            <i class="bi bi-trash me-1"></i>Delete
+          </button>
+          <button type="button" class="btn btn-outline-secondary btn-sm d-none" id="user-edit-signout">
+            Sign out everywhere
+          </button>
+        </div>
+        <button type="submit" class="btn btn-primary" id="user-edit-save">Save</button>
+      </div>
+    </form>
+  </div>
+</div>

@@ -1,0 +1,575 @@
+"""Glue between the account store and the Quart app.
+
+* Resolves who is making each request (``current_account``): the implicit
+  administrator while authentication is off, a trusted reverse-proxy header,
+  or a login session cookie managed by Quart-Auth.
+* ``gate`` (a ``before_request`` hook) enforces the capability each endpoint
+  needs. Endpoints not listed in ``ENDPOINT_CAPABILITIES`` need an
+  administrator, so a newly added route is never accidentally public.
+* Cross-site request forgery: the session cookie is ``SameSite=Lax`` and every
+  state-changing request must come from the app's own origin.
+"""
+from __future__ import annotations
+
+import hmac
+import ipaddress
+import secrets
+import time
+from collections import defaultdict, deque
+from datetime import timedelta
+from typing import Any
+from urllib.parse import quote, urlparse
+
+from quart import current_app, g, has_request_context, jsonify, redirect, request
+from quart_auth import AuthUser, QuartAuth, current_user, login_user, logout_user
+
+from . import store
+from .permissions import (
+    CAP_ADMIN,
+    CAP_BROWSE,
+    CAP_REQUEST,
+    POLICY_APPROVAL,
+    ROLE_ADMIN,
+    ROLE_USER,
+    capabilities_for,
+    has_capability,
+    normalize_policy,
+    normalize_role,
+)
+
+PROXY_PROVIDER = "proxy"
+SESSION_COOKIE_NAME = "mousesearch_session"
+WEBHOOK_TOKEN_HEADER = "X-MouseSearch-Token"
+SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+# Defaults for the AUTH_* keys app.py merges into its FALLBACK_CONFIG.
+CONFIG_DEFAULTS: dict[str, Any] = {
+    "AUTH_ENABLED": False,
+    "AUTH_SESSION_DAYS": 30,
+    "AUTH_PROXY_ENABLED": False,
+    "AUTH_PROXY_HEADER": "Remote-User",
+    "AUTH_PROXY_TRUSTED_NETWORKS": "",
+    "AUTH_PROXY_AUTO_CREATE": False,
+    "AUTH_PROXY_LOGOUT_URL": "",
+    "AUTH_DEFAULT_DOWNLOAD_POLICY": POLICY_APPROVAL,
+    "AUTH_TRUSTED_ORIGINS": "",
+    "AUTH_WEBHOOK_TOKEN": "",
+}
+
+# Endpoint -> capability. Anything missing here requires CAP_ADMIN.
+PUBLIC = "public"
+WEBHOOK = "webhook"  # administrator session, or the webhook token
+ENDPOINT_CAPABILITIES: dict[str, str] = {
+    "static": PUBLIC,
+    "accounts.login_page": PUBLIC,
+    "accounts.login_submit": PUBLIC,
+    "accounts.setup_submit": PUBLIC,
+    "accounts.logout": PUBLIC,
+    "accounts.me": PUBLIC,
+    # Signed-in pages and read-only data.
+    "index": CAP_BROWSE,
+    "events": CAP_BROWSE,
+    "mam_search": CAP_BROWSE,
+    "mam_autosuggest": CAP_BROWSE,
+    "proxy_thumbnail": CAP_BROWSE,
+    "client_status": CAP_BROWSE,
+    "client_categories": CAP_BROWSE,
+    "client_torrent_info": CAP_BROWSE,
+    "client_torrent_info_batch": CAP_BROWSE,
+    "client_resolve_mid": CAP_BROWSE,
+    "hardcover_enrichment_status": CAP_BROWSE,
+    "hardcover_enrichment_queue": CAP_BROWSE,
+    "hardcover_series_details": CAP_BROWSE,
+    "hardcover_get_user_book": CAP_BROWSE,
+    # Saved per user for non-administrators (see app.py).
+    "update_result_display_fields": CAP_BROWSE,
+    "update_results_sort_mode": CAP_BROWSE,
+    "update_default_search_filters": CAP_BROWSE,
+    # The account's own profile.
+    "accounts.change_password": CAP_BROWSE,
+    "accounts.my_sessions": CAP_BROWSE,
+    "accounts.revoke_my_sessions": CAP_BROWSE,
+    # Downloads: the route applies the account's download policy itself.
+    "client_add_torrent": CAP_REQUEST,
+    # Book requests: each route checks ownership / admin itself.
+    "book_requests.list_requests": CAP_BROWSE,
+    "book_requests.create_request": CAP_REQUEST,
+    "book_requests.cancel_request": CAP_REQUEST,
+    # Torrent-client "on completion" hooks.
+    "organize_torrent_webhook": WEBHOOK,
+}
+
+# Implicit account used while authentication is off.
+IMPLICIT_ADMIN: dict[str, Any] = {
+    "id": None,
+    "username": "admin",
+    "display_name": "",
+    "role": ROLE_ADMIN,
+    "download_policy": "unrestricted",
+    "enabled": True,
+    "has_password": False,
+    "prefs": {},
+    "implicit": True,
+}
+
+
+# --------------------------------------------------------------------------- settings
+def _bool(value, default=False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    text = str(value).strip().lower()
+    if text in {"1", "true", "yes", "on"}:
+        return True
+    if text in {"0", "false", "no", "off", ""}:
+        return False
+    return default
+
+
+def _config(key: str):
+    config = current_app.config if has_request_context() or _has_app() else {}
+    value = config.get(key)
+    return CONFIG_DEFAULTS.get(key) if value is None else value
+
+
+def _has_app() -> bool:
+    try:
+        current_app._get_current_object()
+        return True
+    except RuntimeError:
+        return False
+
+
+def auth_enabled() -> bool:
+    return _bool(_config("AUTH_ENABLED"))
+
+
+def proxy_enabled() -> bool:
+    return auth_enabled() and _bool(_config("AUTH_PROXY_ENABLED"))
+
+
+def session_lifetime() -> timedelta:
+    try:
+        days = float(_config("AUTH_SESSION_DAYS"))
+    except (TypeError, ValueError):
+        days = CONFIG_DEFAULTS["AUTH_SESSION_DAYS"]
+    return timedelta(days=min(max(days, 1 / 24), 400))
+
+
+def default_download_policy() -> str:
+    return normalize_policy(_config("AUTH_DEFAULT_DOWNLOAD_POLICY"))
+
+
+def split_list(value) -> list[str]:
+    if isinstance(value, (list, tuple, set)):
+        items = value
+    else:
+        items = str(value or "").replace("\n", ",").split(",")
+    return [str(item).strip() for item in items if str(item).strip()]
+
+
+def parse_networks(value) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+    """Parse a comma-separated CIDR list; raises ValueError on a bad entry."""
+    networks = []
+    for item in split_list(value):
+        try:
+            networks.append(ipaddress.ip_network(item, strict=False))
+        except ValueError as exc:
+            raise ValueError(f"'{item}' is not an IP address or CIDR range.") from exc
+    return networks
+
+
+def trusted_proxy_networks():
+    try:
+        return parse_networks(_config("AUTH_PROXY_TRUSTED_NETWORKS"))
+    except ValueError:
+        current_app.logger.error("AUTH_PROXY_TRUSTED_NETWORKS is invalid; ignoring proxy headers.")
+        return []
+
+
+def ensure_webhook_token(config: dict) -> str:
+    token = str(config.get("AUTH_WEBHOOK_TOKEN") or "").strip()
+    if not token:
+        token = secrets.token_urlsafe(24)
+        config["AUTH_WEBHOOK_TOKEN"] = token
+    return token
+
+
+# --------------------------------------------------------------------------- Quart-Auth
+def _request_is_https() -> bool:
+    if not has_request_context():
+        return False
+    if request.scheme == "https":
+        return True
+    forwarded = request.headers.get("X-Forwarded-Proto", "")
+    return forwarded.split(",")[0].strip().lower() == "https"
+
+
+class MouseSearchAuth(QuartAuth):
+    """Quart-Auth with settings that follow each request and the live config.
+
+    The cookie is only marked ``Secure`` over HTTPS: many installs are reached
+    as ``http://<lan-ip>:5000`` and browsers drop Secure cookies on plain HTTP.
+    """
+
+    @property
+    def cookie_secure(self) -> bool:
+        return _request_is_https()
+
+    @cookie_secure.setter
+    def cookie_secure(self, _value) -> None:
+        pass
+
+    @property
+    def duration(self) -> int:
+        if not _has_app():
+            return int(CONFIG_DEFAULTS["AUTH_SESSION_DAYS"] * 86400)
+        return int(session_lifetime().total_seconds())
+
+    @duration.setter
+    def duration(self, _value) -> None:
+        pass
+
+
+def init_app(app) -> MouseSearchAuth:
+    app.config.setdefault("QUART_AUTH_COOKIE_NAME", SESSION_COOKIE_NAME)
+    app.config.setdefault("QUART_AUTH_COOKIE_SAMESITE", "Lax")
+    app.config.setdefault("QUART_AUTH_SALT", "mousesearch-session")
+    auth = MouseSearchAuth(app)
+    app.before_request(gate)
+
+    @app.context_processor
+    def _inject_account():
+        account = current_account_or_none()
+        return {
+            "AUTH_ENABLED": auth_enabled(),
+            "CURRENT_ACCOUNT": client_account_payload(account),
+            "IS_ADMIN": has_capability(account, CAP_ADMIN),
+        }
+
+    return auth
+
+
+# --------------------------------------------------------------------------- who is this?
+def _client_ip() -> str:
+    return request.remote_addr or ""
+
+
+def _proxy_account() -> tuple[dict | None, str | None]:
+    """``(user, error)`` from the trusted proxy header; ``(None, None)`` if not applicable."""
+    if not proxy_enabled():
+        return None, None
+    header = str(_config("AUTH_PROXY_HEADER") or "Remote-User").strip()
+    subject = (request.headers.get(header) or "").strip()
+    if not subject:
+        return None, None
+    try:
+        remote = ipaddress.ip_address(_client_ip())
+    except ValueError:
+        return None, None
+    if not any(remote in network for network in trusted_proxy_networks()):
+        current_app.logger.warning(
+            f"[AUTH] Ignoring {header} header from untrusted address {remote}. "
+            "Add your reverse proxy to AUTH_PROXY_TRUSTED_NETWORKS if this is it."
+        )
+        return None, None
+    subject = subject[:255]
+    user = store.find_identity_user(PROXY_PROVIDER, subject)
+    if user is None:
+        user = store.get_user_by_username(subject)
+        if user is not None:
+            store.link_identity(user["id"], PROXY_PROVIDER, subject)
+    if user is None and _bool(_config("AUTH_PROXY_AUTO_CREATE")):
+        try:
+            user = store.create_user(subject, role=ROLE_USER, download_policy=default_download_policy())
+            store.link_identity(user["id"], PROXY_PROVIDER, subject)
+            current_app.logger.info(f"[AUTH] Created user '{subject}' on first sign-in through the proxy.")
+        except store.AccountError as exc:
+            return None, f"MouseSearch could not create an account for '{subject}': {exc}"
+    if user is None:
+        return None, (
+            f"You are signed in as '{subject}', but MouseSearch has no account for you. "
+            "Ask the administrator to add one."
+        )
+    if not user["enabled"]:
+        return None, f"The MouseSearch account '{user['username']}' is disabled."
+    return user, None
+
+
+def _resolve_account() -> None:
+    g._account_resolved = True
+    g.account = None
+    g.auth_method = None
+    g.session_token = None
+    g.auth_error = None
+    if not auth_enabled():
+        g.account = dict(IMPLICIT_ADMIN)
+        g.auth_method = "disabled"
+        return
+    user, error = _proxy_account()
+    if user is not None:
+        g.account, g.auth_method = user, "proxy"
+        return
+    if error:
+        g.auth_error = error
+    token = current_user.auth_id
+    if token:
+        user = store.resolve_session(token)
+        if user is not None:
+            g.account, g.auth_method, g.session_token = user, "session", token
+
+
+def current_account_or_none() -> dict | None:
+    if not has_request_context():
+        return None
+    if not getattr(g, "_account_resolved", False):
+        _resolve_account()
+    return g.account
+
+
+def current_account() -> dict:
+    """The signed-in account; raises if there is none (the gate prevents that)."""
+    account = current_account_or_none()
+    if account is None:
+        raise RuntimeError("no signed-in account")
+    return account
+
+
+def is_admin(account: dict | None = None) -> bool:
+    account = current_account_or_none() if account is None else account
+    return has_capability(account, CAP_ADMIN)
+
+
+def client_account_payload(account: dict | None) -> dict | None:
+    """What the browser learns about the signed-in account."""
+    if account is None:
+        return None
+    method = getattr(g, "auth_method", None) if has_request_context() else None
+    return {
+        "id": account.get("id"),
+        "username": account.get("username"),
+        "display_name": account.get("display_name") or "",
+        "role": account.get("role"),
+        "download_policy": account.get("download_policy"),
+        "capabilities": sorted(capabilities_for(account.get("role"), account.get("download_policy"))),
+        "auth_method": method,
+        "can_logout": method == "session",
+        "proxy_logout_url": str(_config("AUTH_PROXY_LOGOUT_URL") or "") if method == "proxy" else "",
+        "can_change_password": method == "session" or bool(account.get("has_password")),
+    }
+
+
+# --------------------------------------------------------------------------- sign in / out
+def start_session(user: dict, *, remember: bool = True) -> str:
+    token = store.create_session(
+        user["id"],
+        lifetime=session_lifetime(),
+        ip=_client_ip(),
+        user_agent=request.headers.get("User-Agent", ""),
+    )
+    login_user(AuthUser(token), remember=remember)
+    store.record_login(user["id"])
+    g.account, g.auth_method, g.session_token, g._account_resolved = user, "session", token, True
+    return token
+
+
+def end_session() -> None:
+    store.revoke_session(current_user.auth_id)
+    logout_user()
+
+
+class LoginThrottle:
+    """Slows password guessing: too many failures per address or username lock it briefly."""
+
+    def __init__(self, *, window_seconds=900, max_per_ip=20, max_per_user=8):
+        self.window = window_seconds
+        self.max_per_ip = max_per_ip
+        self.max_per_user = max_per_user
+        self._failures: dict[str, deque] = defaultdict(deque)
+
+    def _recent(self, key: str, now: float) -> deque:
+        bucket = self._failures[key]
+        while bucket and now - bucket[0] > self.window:
+            bucket.popleft()
+        if not bucket:
+            self._failures.pop(key, None)
+            return deque()
+        return bucket
+
+    def retry_after(self, ip: str, username: str) -> int:
+        now = time.monotonic()
+        for key, limit in ((f"ip:{ip}", self.max_per_ip), (f"user:{username.lower()}", self.max_per_user)):
+            bucket = self._recent(key, now)
+            if len(bucket) >= limit:
+                return max(1, int(self.window - (now - bucket[0])))
+        return 0
+
+    def failed(self, ip: str, username: str) -> None:
+        now = time.monotonic()
+        self._failures[f"ip:{ip}"].append(now)
+        self._failures[f"user:{username.lower()}"].append(now)
+
+    def succeeded(self, username: str) -> None:
+        self._failures.pop(f"user:{username.lower()}", None)
+
+    def reset(self) -> None:
+        self._failures.clear()
+
+
+login_throttle = LoginThrottle()
+
+
+# --------------------------------------------------------------------------- the gate
+def safe_next_path(value) -> str:
+    """A same-site path to return to after signing in (never another host)."""
+    text = str(value or "").strip()
+    if not text.startswith("/") or text.startswith("//") or "\\" in text:
+        return "/"
+    return text
+
+
+def login_url(next_path: str | None = None) -> str:
+    base = f"{request.root_path}/login"
+    if next_path and next_path != "/":
+        return f"{base}?next={quote(next_path, safe='/')}"
+    return base
+
+
+def _wants_html() -> bool:
+    if request.method != "GET":
+        return False
+    if request.headers.get("X-Requested-With") or request.path.endswith("/events"):
+        return False
+    accept = request.headers.get("Accept", "")
+    return "text/html" in accept
+
+
+def _deny(status: int, message: str):
+    response = jsonify({"error": message, "message": message, "status": "error"})
+    response.status_code = status
+    if status == 401:
+        response.headers["X-MouseSearch-Auth"] = "login-required"
+        response.headers["X-MouseSearch-Login-URL"] = login_url()
+    return response
+
+
+def _hostname(value: str) -> str:
+    value = str(value or "").strip()
+    if not value:
+        return ""
+    try:
+        return (urlparse(value if "://" in value else f"//{value}").hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def _allowed_origin_hosts() -> set[str]:
+    candidates = [request.host, *request.headers.get("X-Forwarded-Host", "").split(",")]
+    candidates += split_list(_config("AUTH_TRUSTED_ORIGINS"))
+    return {host for host in (_hostname(item) for item in candidates) if host}
+
+
+def origin_is_trusted() -> bool:
+    """Same-origin check for state-changing requests (OWASP "verify origin").
+
+    Browsers attach ``Origin`` (or at least ``Referer``) to cross-site POSTs, so
+    a request carrying neither did not come from a page in a browser and cannot
+    be riding a victim's cookie. Ports are ignored: they do not change the site.
+    """
+    origin = request.headers.get("Origin")
+    if origin == "null":
+        return False
+    source = origin or request.headers.get("Referer") or ""
+    if not source:
+        return True
+    hostname = _hostname(source)
+    return bool(hostname) and hostname in _allowed_origin_hosts()
+
+
+def _webhook_token_ok() -> bool:
+    expected = str(_config("AUTH_WEBHOOK_TOKEN") or "")
+    supplied = request.headers.get(WEBHOOK_TOKEN_HEADER) or request.args.get("token") or ""
+    return bool(expected) and hmac.compare_digest(expected.encode(), str(supplied).encode())
+
+
+async def gate():
+    if not auth_enabled():
+        return None
+    endpoint = request.endpoint or ""
+    required = ENDPOINT_CAPABILITIES.get(endpoint, CAP_ADMIN)
+    if endpoint.startswith("static") or required == PUBLIC:
+        if request.method not in SAFE_METHODS and not origin_is_trusted():
+            return _deny(403, _origin_message())
+        return None
+
+    if required == WEBHOOK and _webhook_token_ok():
+        return None
+
+    account = current_account_or_none()
+    if account is None:
+        if getattr(g, "auth_error", None):
+            return _deny(403, g.auth_error)
+        if _wants_html():
+            return redirect(login_url(safe_next_path(request.full_path.rstrip("?"))))
+        return _deny(401, "Sign in to MouseSearch to continue.")
+
+    if request.method not in SAFE_METHODS and not origin_is_trusted():
+        return _deny(403, _origin_message())
+
+    capability = CAP_ADMIN if required == WEBHOOK else required
+    if not has_capability(account, capability):
+        return _deny(403, _capability_message(capability))
+    return None
+
+
+def _origin_message() -> str:
+    return (
+        "This request came from a different site than MouseSearch, so it was blocked. "
+        "If you use a reverse proxy, forward the Host or X-Forwarded-Host header, "
+        "or add your MouseSearch address to AUTH_TRUSTED_ORIGINS."
+    )
+
+
+def _capability_message(capability: str) -> str:
+    if capability == CAP_ADMIN:
+        return "Only an administrator can do that."
+    if capability == CAP_REQUEST:
+        return "Guest accounts can search and browse but not download or request."
+    return "Your account cannot do that."
+
+
+# --------------------------------------------------------------------------- bootstrap
+def bootstrap_admin_from_env(username: str | None, password: str | None, logger=None) -> dict | None:
+    """Create the first administrator from AUTH_ADMIN_USERNAME / AUTH_ADMIN_PASSWORD.
+
+    Only runs while there are no users at all, so the variables can stay set.
+    """
+    if not username or not password or store.count_users() > 0:
+        return None
+    try:
+        user = store.create_user(username, password=password, role=ROLE_ADMIN, download_policy="unrestricted")
+    except store.AccountError as exc:
+        if logger:
+            logger.error(f"[AUTH] Could not create the administrator from AUTH_ADMIN_USERNAME: {exc}")
+        return None
+    if logger:
+        logger.info(f"[AUTH] Created administrator '{user['username']}' from environment variables.")
+    return user
+
+
+__all__ = [
+    "CONFIG_DEFAULTS",
+    "ENDPOINT_CAPABILITIES",
+    "IMPLICIT_ADMIN",
+    "auth_enabled",
+    "client_account_payload",
+    "current_account",
+    "current_account_or_none",
+    "end_session",
+    "init_app",
+    "is_admin",
+    "login_throttle",
+    "normalize_role",
+    "start_session",
+]

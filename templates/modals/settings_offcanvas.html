@@ -49,6 +49,12 @@
               <i class="bi bi-tablet me-1"></i>Kindle
             </button>
           </li>
+          <li class="nav-item" role="presentation">
+            <button class="nav-link" id="users-tab" data-bs-toggle="tab" data-bs-target="#users-pane"
+              type="button" role="tab" aria-controls="users-pane" aria-selected="false">
+              <i class="bi bi-people me-1"></i>Users
+            </button>
+          </li>
         </ul>
       </div>
 
@@ -1036,6 +1042,139 @@
             <label for="AUTO_BUY_UPLOAD_CHECK_INTERVAL_HOURS" class="small">Check Interval (hours)</label>
           </div>
 
+        </div>
+
+        {# Users & sign-in. These controls save through their own JSON API (accounts.js), so
+           none of them has a name and none is sent with the settings form. #}
+        <div class="tab-pane fade" id="users-pane" role="tabpanel" aria-labelledby="users-tab" tabindex="0">
+          <h6 class="text-uppercase section-title mb-3">Sign-in</h6>
+          <div class="card card-body border-secondary-subtle mb-3">
+            <div class="form-check form-switch mb-2">
+              <input class="form-check-input" type="checkbox" role="switch" id="auth-enabled-switch">
+              <label class="form-check-label fw-semibold" for="auth-enabled-switch">Require sign-in</label>
+            </div>
+            <p class="small text-body-secondary mb-3" id="auth-status-line">
+              Off: anyone who can reach MouseSearch can use it, including all settings.
+            </p>
+
+            <div id="auth-enable-fields" class="d-none border rounded p-3 mb-3 bg-body">
+              <p class="small mb-2">
+                Choose the administrator account you'll sign in with. If it doesn't exist yet it will be created.
+              </p>
+              <div class="form-floating mb-2">
+                <input type="text" class="form-control" id="auth-admin-username" placeholder="Username"
+                  autocomplete="username" autocapitalize="none" spellcheck="false">
+                <label for="auth-admin-username">Administrator username</label>
+              </div>
+              <div class="form-floating">
+                <input type="password" class="form-control" id="auth-admin-password" placeholder="Password"
+                  autocomplete="new-password">
+                <label for="auth-admin-password">Password (at least 8 characters)</label>
+              </div>
+            </div>
+
+            <div class="row g-2">
+              <div class="col-sm-6">
+                <div class="form-floating">
+                  <input type="number" class="form-control" id="auth-session-days" min="1" max="400" placeholder="Days">
+                  <label for="auth-session-days">Stay signed in for (days)</label>
+                </div>
+              </div>
+              <div class="col-sm-6">
+                <div class="form-floating">
+                  <select class="form-select" id="auth-default-policy"></select>
+                  <label for="auth-default-policy">New users can</label>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <h6 class="text-uppercase section-title mb-3">Users</h6>
+          <div class="card card-body border-secondary-subtle mb-3">
+            <div id="users-empty" class="small text-body-secondary d-none">
+              No accounts yet. Turn on sign-in above to create the administrator, then add the rest of your household.
+            </div>
+            <div class="table-responsive">
+              <table class="table table-sm users-table mb-2 d-none" id="users-table">
+                <thead>
+                  <tr><th>User</th><th>Access</th><th class="text-end">Actions</th></tr>
+                </thead>
+                <tbody id="users-table-body"></tbody>
+              </table>
+            </div>
+            <button type="button" class="btn btn-outline-primary btn-sm align-self-start" id="users-add-button">
+              <i class="bi bi-person-plus me-1"></i>Add user
+            </button>
+            <div class="form-text mt-2">
+              Users share this MouseSearch's MyAnonaMouse account and torrent client. Only administrators see
+              settings, the MAM account, watches and bonus-point purchases.
+            </div>
+          </div>
+
+          <h6 class="text-uppercase section-title mb-3">Reverse proxy sign-in</h6>
+          <div class="card card-body border-secondary-subtle mb-3">
+            <div class="form-check form-switch mb-2">
+              <input class="form-check-input" type="checkbox" role="switch" id="auth-proxy-enabled">
+              <label class="form-check-label" for="auth-proxy-enabled">Trust a username header from my reverse proxy</label>
+            </div>
+            <p class="small text-body-secondary">
+              For Authelia, Authentik, oauth2-proxy and similar. The proxy signs people in and passes their
+              username in a header; MouseSearch still decides what each account may do.
+            </p>
+            <div class="row g-2 mb-2">
+              <div class="col-sm-5">
+                <div class="form-floating">
+                  <input type="text" class="form-control" id="auth-proxy-header" placeholder="Remote-User">
+                  <label for="auth-proxy-header">Username header</label>
+                </div>
+              </div>
+              <div class="col-sm-7">
+                <div class="form-floating">
+                  <input type="text" class="form-control" id="auth-proxy-networks" placeholder="172.18.0.0/16">
+                  <label for="auth-proxy-networks">Trusted proxy addresses (IPs or CIDR, comma-separated)</label>
+                </div>
+              </div>
+            </div>
+            <div class="form-text mb-2" id="auth-proxy-address-hint"></div>
+            <div class="form-check mb-2">
+              <input class="form-check-input" type="checkbox" id="auth-proxy-auto-create">
+              <label class="form-check-label" for="auth-proxy-auto-create">
+                Create an account automatically the first time someone new signs in through the proxy
+              </label>
+            </div>
+            <div class="form-floating">
+              <input type="url" class="form-control" id="auth-proxy-logout-url" placeholder="https://auth.example.com/logout">
+              <label for="auth-proxy-logout-url">Proxy sign-out URL (optional)</label>
+            </div>
+          </div>
+
+          <h6 class="text-uppercase section-title mb-3">Webhooks &amp; advanced</h6>
+          <div class="card card-body border-secondary-subtle mb-3">
+            <p class="small mb-2">
+              With sign-in on, torrent-client "run on completion" calls to <code>/organize</code> need this token,
+              as a <code>?token=</code> parameter or an <code id="auth-webhook-header-name">X-MouseSearch-Token</code> header:
+            </p>
+            <div class="input-group input-group-sm mb-2">
+              <input type="text" class="form-control font-monospace" id="auth-webhook-example" readonly>
+              <button class="btn btn-outline-secondary" type="button" id="auth-webhook-copy" title="Copy">
+                <i class="bi bi-clipboard"></i>
+              </button>
+              <button class="btn btn-outline-secondary" type="button" id="auth-webhook-regenerate">New token</button>
+            </div>
+            <div class="form-floating mt-2">
+              <input type="text" class="form-control" id="auth-trusted-origins" placeholder="https://books.example.com">
+              <label for="auth-trusted-origins">Extra trusted addresses (comma-separated, rarely needed)</label>
+            </div>
+            <div class="form-text">
+              Only needed if saving changes fails with a "came from a different site" error behind a proxy that
+              rewrites the Host header.
+            </div>
+          </div>
+
+          <button type="button" class="btn btn-primary w-100" id="auth-settings-save">
+            <i class="bi bi-shield-lock me-1"></i>Save sign-in settings
+          </button>
+          <div class="small text-center mt-2" id="auth-settings-message" role="status"></div>
         </div>
       </div>
 

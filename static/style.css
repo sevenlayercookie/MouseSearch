@@ -1665,3 +1665,46 @@ input:disabled, select:disabled {
     color: var(--bs-secondary);
     opacity: 0.6;
 }
+
+/* --- Accounts --- */
+.login-page {
+    max-width: 420px;
+    margin: 8vh auto 2rem;
+}
+
+.account-menu-button {
+    max-width: 12rem;
+}
+
+.request-item + .request-item {
+    border-top: 1px solid var(--bs-border-color);
+}
+
+.users-table td,
+.users-table th {
+    vertical-align: middle;
+}
+
+/* The user editor opens from the settings panel (z-index 1070); the request
+   form can open from the fullscreen book details modal. */
+#userEditModal {
+    z-index: 1080;
+}
+
+#requestBookModal,
+#accountPasswordModal {
+    z-index: 1060;
+}
+
+/* On phones the navbar is click-through until scrolled; the account menu opts
+   back in, like the settings toggler. */
+@media (max-width: 991.98px) {
+    .responsive-navbar #account-menu {
+        pointer-events: auto;
+    }
+
+    .responsive-navbar #account-menu .account-menu-button {
+        background-color: #212529;
+        box-shadow: 0 .125rem .25rem rgba(0, 0, 0, .075);
+    }
+}

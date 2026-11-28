@@ -1,0 +1,79 @@
+{# Signed-in account: change password, book requests. Included only while sign-in is on. #}
+<div class="modal fade" id="accountPasswordModal" tabindex="-1" aria-labelledby="accountPasswordModalLabel" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <form class="modal-content" id="account-password-form" novalidate>
+      <div class="modal-header">
+        <h5 class="modal-title" id="accountPasswordModalLabel">Change password</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <input type="text" class="d-none" autocomplete="username" value="{{ CURRENT_ACCOUNT.username }}" aria-hidden="true" tabindex="-1">
+        <div class="form-floating mb-2">
+          <input type="password" class="form-control" id="account-current-password" placeholder="Current password"
+            autocomplete="current-password">
+          <label for="account-current-password">Current password</label>
+        </div>
+        <div class="form-floating mb-2">
+          <input type="password" class="form-control" id="account-new-password" placeholder="New password"
+            autocomplete="new-password" required>
+          <label for="account-new-password">New password (at least 8 characters)</label>
+        </div>
+        <div class="form-floating">
+          <input type="password" class="form-control" id="account-new-password-confirm" placeholder="Confirm"
+            autocomplete="new-password" required>
+          <label for="account-new-password-confirm">Confirm new password</label>
+        </div>
+        <div class="form-text mt-2">Your other devices will be signed out.</div>
+        <div class="alert alert-danger small mt-3 mb-0 d-none" id="account-password-error" role="alert"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="submit" class="btn btn-primary">Change password</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+{% if 'request' in CURRENT_ACCOUNT.capabilities %}
+<div class="modal fade" id="requestBookModal" tabindex="-1" aria-labelledby="requestBookModalLabel" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <form class="modal-content" id="request-book-form" novalidate>
+      <div class="modal-header">
+        <h5 class="modal-title" id="requestBookModalLabel"><i class="bi bi-inbox me-2"></i>Request this book</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <p class="mb-1 fw-semibold" id="request-book-title"></p>
+        <p class="small text-body-secondary mb-3" id="request-book-author"></p>
+        <div class="alert alert-info small py-2" id="request-book-reason"></div>
+        <div class="form-floating">
+          <textarea class="form-control" id="request-book-note" placeholder="Note" style="height: 5rem" maxlength="1000"></textarea>
+          <label for="request-book-note">Note for the administrator (optional)</label>
+        </div>
+        <div class="alert alert-danger small mt-3 mb-0 d-none" id="request-book-error" role="alert"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="request-book-submit">Send request</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div class="offcanvas offcanvas-end roundTop roundBottom w-md-50" tabindex="-1" id="requestsOffcanvas"
+  aria-labelledby="requestsOffcanvasLabel">
+  <div class="offcanvas-header border-bottom">
+    <h5 class="offcanvas-title fw-bold" id="requestsOffcanvasLabel">
+      <i class="bi bi-inbox me-2 text-primary"></i>{{ 'Book requests' if IS_ADMIN else 'My requests' }}
+    </h5>
+    <button type="button" class="btn-close" data-bs-dismiss="offcanvas" aria-label="Close"></button>
+  </div>
+  <div class="offcanvas-body bg-body-tertiary">
+    <ul class="nav nav-pills nav-fill small mb-3" id="requests-filter">
+      <li class="nav-item"><button type="button" class="nav-link active" data-status="pending">Pending</button></li>
+      <li class="nav-item"><button type="button" class="nav-link" data-status="">All</button></li>
+    </ul>
+    <div id="requests-list" class="bg-body rounded shadow-sm"></div>
+    <div id="requests-empty" class="text-center text-body-secondary small py-4 d-none"></div>
+  </div>
+</div>
+{% endif %}

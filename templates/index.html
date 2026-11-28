@@ -14,6 +14,9 @@
     window.REL_PATH_TEMPLATE = {{ REL_PATH_TEMPLATE | tojson }};
     window.CATEGORY_OVERRIDES = {{ CATEGORY_OVERRIDES | tojson }};
     window.TYPE_SPECIFIC_TORRENT_CATEGORIES = {{ TYPE_SPECIFIC_TORRENT_CATEGORIES | tojson }};
+    window.AUTH_ENABLED = {{ AUTH_ENABLED | tojson }};
+    window.CURRENT_ACCOUNT = {{ CURRENT_ACCOUNT | tojson }};
+    window.IS_ADMIN = {{ IS_ADMIN | tojson }};
   </script>
 
   <meta charset="utf-8">
@@ -144,10 +147,45 @@
         </form>
       </div>
 
+      {% if AUTH_ENABLED and CURRENT_ACCOUNT %}
+      <div class="dropdown me-2 flex-shrink-0" id="account-menu">
+        <button class="btn btn-outline-light btn-sm dropdown-toggle d-flex align-items-center account-menu-button" type="button"
+          data-bs-toggle="dropdown" aria-expanded="false" aria-label="Account menu">
+          <i class="bi bi-person-circle me-1"></i>
+          <span class="text-truncate d-none d-sm-inline">{{ CURRENT_ACCOUNT.display_name or CURRENT_ACCOUNT.username }}</span>
+        </button>
+        <ul class="dropdown-menu dropdown-menu-end shadow">
+          <li><h6 class="dropdown-header">
+            Signed in as <strong>{{ CURRENT_ACCOUNT.username }}</strong><br>
+            <span class="small" id="account-menu-role"></span>
+          </h6></li>
+          {% if 'request' in CURRENT_ACCOUNT.capabilities %}
+          <li><button class="dropdown-item" type="button" data-bs-toggle="offcanvas" data-bs-target="#requestsOffcanvas">
+            <i class="bi bi-inbox me-2"></i>{{ 'Requests' if IS_ADMIN else 'My requests' }}</button></li>
+          {% endif %}
+          {% if CURRENT_ACCOUNT.can_change_password %}
+          <li><button class="dropdown-item" type="button" data-bs-toggle="modal" data-bs-target="#accountPasswordModal">
+            <i class="bi bi-key me-2"></i>Change password</button></li>
+          {% endif %}
+          {% if CURRENT_ACCOUNT.can_logout %}
+          <li><hr class="dropdown-divider"></li>
+          <li><button class="dropdown-item" type="button" id="account-logout-button">
+            <i class="bi bi-box-arrow-right me-2"></i>Sign out</button></li>
+          {% elif CURRENT_ACCOUNT.proxy_logout_url %}
+          <li><hr class="dropdown-divider"></li>
+          <li><a class="dropdown-item" href="{{ CURRENT_ACCOUNT.proxy_logout_url }}">
+            <i class="bi bi-box-arrow-right me-2"></i>Sign out</a></li>
+          {% endif %}
+        </ul>
+      </div>
+      {% endif %}
+
+      {% if IS_ADMIN %}
       <button class="navbar-toggler p-2 rounded" type="button" data-bs-toggle="offcanvas"
-        data-bs-target="#settingsOffcanvas">
+        data-bs-target="#settingsOffcanvas" aria-label="Settings">
         <span class="navbar-toggler-icon"></span>
       </button>
+      {% endif %}
 
       <div class="collapse navbar-collapse" id="navbarCollapse">
       </div>
@@ -223,7 +261,14 @@
               <i class="bi bi-sliders me-2"></i>Filters & Advanced
               <span class="badge bg-secondary ms-1 rounded-pill" id="filter-count" style="display:none;">0</span>
             </button>
-            {% if WATCHES_ENABLED %}
+            {% if AUTH_ENABLED and CURRENT_ACCOUNT and 'request' in CURRENT_ACCOUNT.capabilities %}
+            <button class="btn btn-outline-secondary" type="button" data-bs-toggle="offcanvas"
+              data-bs-target="#requestsOffcanvas" aria-controls="requestsOffcanvas" id="requests-open-button">
+              <i class="bi bi-inbox me-2"></i>{{ 'Book requests' if IS_ADMIN else 'My requests' }}
+              <span class="badge text-bg-warning ms-1 rounded-pill d-none" id="requests-pending-badge">0</span>
+            </button>
+            {% endif %}
+            {% if WATCHES_ENABLED and IS_ADMIN %}
             <button class="btn btn-outline-secondary" type="button" data-bs-toggle="offcanvas"
               data-bs-target="#watchesOffcanvas" aria-controls="watchesOffcanvas">
               <i class="bi bi-binoculars me-2"></i>Watches
@@ -245,8 +290,10 @@
             <div id="clientAccordionCollapse" class="accordion-collapse collapse"
               aria-labelledby="clientAccordionHeading" data-bs-parent="#clientAccordion">
               <div class="accordion-body">
+                {% if IS_ADMIN %}
                 <a href="{{ TORRENT_CLIENT_URL }}" id="clientLink" target="_blank" class="">{{ TORRENT_CLIENT_URL }}</a>
                 <br>
+                {% endif %}
                 Status: <span id="client-status"
                   class="{{ 'text-success' if CLIENT_STATUS == 'CONNECTED' else 'text-danger' }}">
                   {{ CLIENT_STATUS or 'NOT CONNECTED' }}
@@ -257,6 +304,7 @@
           </div>
         </div>
 
+        {% if IS_ADMIN %}
         <div class="accordion my-3" id="mamAccordion">
           <div class="accordion-item">
             <h2 class="accordion-header" id="mamAccordionHeading">
@@ -308,6 +356,7 @@
             </div>
           </div>
         </div>
+        {% endif %}
 
       </main>
     </div>
@@ -511,14 +560,18 @@
     </div>
   </footer>
 
+  {% if IS_ADMIN %}
   {% include 'modals/upload_purchase.html' %}
   {% include 'modals/vip_purchase.html' %}
   {% include 'modals/wedge_purchase.html' %}
-  {% include 'modals/download_confirm.html' %}
   {% include 'modals/settings_offcanvas.html' %}
   {% include 'modals/insufficient_buffer.html' %}
+  {% include 'modals/accounts_admin.html' %}
+  {% endif %}
+  {% include 'modals/download_confirm.html' %}
   {% include 'modals/book_details.html' %}
-  {% if WATCHES_ENABLED %}{% include 'modals/watches_offcanvas.html' %}{% endif %}
+  {% if WATCHES_ENABLED and IS_ADMIN %}{% include 'modals/watches_offcanvas.html' %}{% endif %}
+  {% if AUTH_ENABLED and CURRENT_ACCOUNT %}{% include 'modals/account.html' %}{% endif %}
 
   <script src="{{ url_for('static', filename='bootstrap/js/bootstrap.bundle.min.js') }}">import "bootstrap";</script>
   <script src="https://cdn.jsdelivr.net/npm/tom-select@2.4.5/dist/js/tom-select.complete.min.js"></script>
@@ -528,7 +581,8 @@
     window.mamSortedResultModes = {{ MAM_SORTED_RESULT_MODES | tojson }};
   </script>
   <script src="{{ url_for('static', filename='js/main.js', v=STATIC_ASSET_VERSION) }}"></script>
-  {% if WATCHES_ENABLED %}<script src="{{ url_for('static', filename='js/watches.js', v=STATIC_ASSET_VERSION) }}"></script>{% endif %}
+  {% if WATCHES_ENABLED and IS_ADMIN %}<script src="{{ url_for('static', filename='js/watches.js', v=STATIC_ASSET_VERSION) }}"></script>{% endif %}
+  <script src="{{ url_for('static', filename='js/accounts.js', v=STATIC_ASSET_VERSION) }}"></script>
 
 
   <div id="toast-container" aria-live="polite" aria-atomic="true" class="position-fixed bottom-0 end-0 p-3"

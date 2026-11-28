@@ -200,7 +200,18 @@
             <div class="d-grid gap-2" style="width:100%" {% if CLIENT_STATUS !='CONNECTED'
                 %}title="Torrent client is not connected." {% endif %}>
 
-                <button type="button" class="btn btn-primary btn-sm w-100 shadow-sm fw-semibold add-to-client-button"
+                {% set result_is_free = (result.free | string) == '1' or (result.personal_freeleech | string) == '1' or ((result.fl_vip | string) == '1' and IS_VIP_ACTIVE) %}
+                {% set member = CURRENT_ACCOUNT if (AUTH_ENABLED and CURRENT_ACCOUNT and not IS_ADMIN) else None %}
+                {% set browse_only = member and 'request' not in member.capabilities %}
+                {% set needs_request = member and not browse_only and ('download' not in member.capabilities or (member.download_policy == 'freeleech' and not result_is_free)) %}
+                {% if browse_only %}
+                <button type="button" class="btn btn-outline-secondary btn-sm w-100 fw-semibold" disabled
+                    title="Guest accounts can search and browse only.">
+                    <i class="bi bi-eye me-1"></i> Browse only
+                </button>
+                {% else %}
+                <button type="button" class="btn {{ 'btn-outline-primary' if needs_request else 'btn-primary' }} btn-sm w-100 shadow-sm fw-semibold add-to-client-button"
+                    {% if needs_request %}data-requires-request="1"{% endif %}
                     data-torrent-url="{{ result.download_link | safe }}" data-author="{{ result.author_info }}"
                     data-narrator="{{ result.narrator_info }}" data-title="{{ result.title }}" data-id="{{ result.id }}" data-size="{{ result.size }}"
                     data-free="{{ result.free }}" data-vip-freeleech="{{ result.vip_freeleech }}"
@@ -208,9 +219,14 @@
                     data-fl-vip="{{ result.fl_vip }}"
                     data-main-cat="{{ result.main_cat }}" data-series-info="{{ result.series_info | escape }}"
                     data-catname="{{ result.catname or '' }}" data-filetype="{{ result.filetype or result.filetypes or '' }}" {% if
-                    CLIENT_STATUS !='CONNECTED' %}disabled{% endif %}>
+                    CLIENT_STATUS !='CONNECTED' and not needs_request %}disabled{% endif %}>
+                    {% if needs_request %}
+                    <i class="bi bi-inbox me-1"></i> Request
+                    {% else %}
                     <i class="bi bi-cloud-arrow-down-fill me-1"></i> Download
+                    {% endif %}
                 </button>
+                {% endif %}
 
                 <div class="form-floating mt-1">
                     {% set category_ns = namespace(selected=default_client_category) %}

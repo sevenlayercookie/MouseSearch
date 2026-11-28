@@ -47,6 +47,8 @@ import kindle
 from hardcover.resolver import HardcoverBatchRunner, HardcoverEnrichmentConfig, HardcoverResolver
 from watches import runner as watch_runner, store as watch_store
 from watches.routes import watches_bp
+from accounts import book_requests as account_requests, core as accounts, routes as account_routes, store as account_store
+from accounts.permissions import CAP_ADMIN, CAP_REQUEST, POLICY_UNRESTRICTED, direct_download_decision, has_capability
 
 # --- SCHEDULER AND STATE SETUP ---
 app = Quart(__name__)
@@ -823,6 +825,7 @@ def get_organized_destination_root(torrent_meta: dict, config: dict | None = Non
 async def startup():
     # 1. Load the configuration FIRST
     await load_new_app_config()
+    initialize_accounts()
 
     if await ensure_autosuggest_cache_db():
         app.logger.debug(f"Autosuggest sqlite cache ready at {AUTOSUGGEST_CACHE_DB_PATH}")
@@ -930,6 +933,7 @@ async def shutdown():
         scheduler.shutdown()
         app.logger.info("AsyncIOScheduler shutdown")
     watch_store.close()
+    account_store.close()
 
     global HARDCOVER_CLIENT
     if HARDCOVER_CLIENT is not None:
@@ -1116,7 +1120,7 @@ def get_app_version():
 def compute_static_asset_version() -> str:
     """Content hash of the app's own JS/CSS, appended to their URLs so browsers refetch them after an update."""
     digest = hashlib.sha1()
-    for rel_path in ("js/main.js", "js/watches.js", "style.css"):
+    for rel_path in ("js/main.js", "js/watches.js", "js/accounts.js", "style.css"):
         try:
             digest.update((Path(app.static_folder) / rel_path).read_bytes())
         except OSError:
@@ -1211,6 +1215,7 @@ FALLBACK_CONFIG = {
     "KINDLE_SMTP_SECURITY": "starttls",
     "KINDLE_SMTP_USERNAME": "",
     "KINDLE_SMTP_PASSWORD": "",
+    **accounts.CONFIG_DEFAULTS,
 }
 ENV_ONLY_CONFIG_KEYS = {"QBITTORRENT_VERIFY_WEBUI_CERTIFICATE"}
 
@@ -1232,6 +1237,10 @@ DATABASE_FILE = DATA_PATH / "database.json"
 IP_STATE_FILE = DATA_PATH / "ip_state.json"
 watch_store.configure(DATA_PATH / "watches.db")
 app.register_blueprint(watches_bp)
+account_store.configure(DATA_PATH / "users.db")
+accounts.init_app(app)
+app.register_blueprint(account_routes.accounts_bp)
+app.register_blueprint(account_requests.book_requests_bp)
 ENV_FILE = Path(".env")
 
 
@@ -2509,7 +2518,7 @@ async def monitor_downloads_loop():
                     if tracker_error != last_tracker_error:
                         state_entry['last_tracker_error'] = tracker_error
                         torrent_name = str(info.get('name') or h[:8])
-                        await broadcast_toast(f"Torrent client (Transmission) tracker error for '{torrent_name}': {tracker_error}", "warning")
+                        await broadcast_toast(f"Torrent client (Transmission) tracker error for '{torrent_name}': {tracker_error}", "warning", admins=True)
                 elif state_entry.get('last_tracker_error'):
                     state_entry['last_tracker_error'] = ''
 
@@ -4001,7 +4010,8 @@ async def fetch_torrent_file_from_mam(torrent_url: str) -> tuple[bytes | None, s
     await ensure_mam_session_cookie()
 
     try:
-        response = await request_mam("GET", torrent_url, cookies=mam_session_cookies, timeout=15.0)
+        cookies = mam_session_cookies if is_mam_host(torrent_url) else None
+        response = await request_mam("GET", torrent_url, cookies=cookies, timeout=15.0)
         response.raise_for_status()
 
         torrent_bytes = response.content
@@ -4436,6 +4446,10 @@ async def add_torrent_to_client(
                 "custom_relative_path": custom_relative_path,
                 "custom_destination_path": custom_destination_path,
             }
+            if incoming_data.get("added_by"):
+                metadata_payload["added_by"] = incoming_data["added_by"]
+            if incoming_data.get("approved_by"):
+                metadata_payload["approved_by"] = incoming_data["approved_by"]
 
             if resolved_hash:
                 if auto_organize_tracking_enabled():
@@ -4505,6 +4519,9 @@ async def add_torrent_to_client(
                 "custom_relative_path": custom_relative_path,
                 "custom_destination_path": custom_destination_path,
             }
+            for attribution_key in ("added_by", "approved_by"):
+                if incoming_data.get(attribution_key):
+                    metadata[normalized_hash][attribution_key] = incoming_data[attribution_key]
             save_database(metadata)
             app.logger.info(f"Saved metadata for torrent hash: {normalized_hash}")
     
@@ -4543,8 +4560,12 @@ async def client_add_torrent():
     Returns:
         Flask Response: JSON response indicating success, error, or insufficient buffer, with appropriate HTTP status codes.
     """
-    incoming_data = await request.get_json()
-    payload, status_code = await add_torrent_to_client(incoming_data or {})
+    incoming_data = await request.get_json(silent=True) or {}
+    account = accounts.current_account()
+    if has_capability(account, CAP_ADMIN):
+        payload, status_code = await add_torrent_to_client(incoming_data)
+    else:
+        payload, status_code = await add_torrent_for_member(incoming_data, account)
     return jsonify(payload), status_code
 
 @app.route('/client/resolve_mid', methods=['POST'])
@@ -4925,21 +4946,302 @@ def relative_path_tokens_from_metadata(torrent_meta):
         "{Year}": normalize_release_year(torrent_meta.get("year")),
     }
 
-async def broadcast_payload(payload: dict):
-    """Broadcast a generic payload to all connected SSE clients."""
+# --- ACCOUNTS: per-user views, verified downloads and book requests ---
+# Config keys that hold credentials. Pages rendered for non-administrators get
+# blanks instead, since they never see the settings panel that needs them.
+SECRET_CONFIG_KEYS = (
+    "QUART_SECRET_KEY", "MAM_ID", "MAM_PROXY_URL", "TORRENT_CLIENT_URL", "TORRENT_CLIENT_USERNAME",
+    "TORRENT_CLIENT_PASSWORD", "HARDCOVER_API_TOKEN", "KINDLE_EMAIL", "KINDLE_FROM_EMAIL",
+    "KINDLE_SMTP_HOST", "KINDLE_SMTP_USERNAME", "KINDLE_SMTP_PASSWORD", "AUTH_WEBHOOK_TOKEN",
+)
+# Display preferences that non-administrators keep per account. Administrators
+# (and everyone while sign-in is off) still change the shared defaults.
+USER_PREF_KEYS = ("RESULTS_DISPLAY_FIELDS", "RESULTS_SORT_MODE", "SEARCH_FILTER_DEFAULTS")
+# SSE events about the shared MAM account's balance; only administrators get them.
+ADMIN_ONLY_SSE_EVENTS = {"mam-stats", "vip_purchase", "upload_purchase"}
+MAM_COOKIE_HOST_SUFFIXES = ("myanonamouse.net",)
+# MAM results MouseSearch fetched itself, so downloads by non-administrators can
+# use a server-built link and server-read freeleech flags, never the browser's.
+TRUSTED_RESULT_CACHE_TTL_SECONDS = 2 * 60 * 60
+TRUSTED_RESULT_CACHE_MAX_ENTRIES = 5000
+trusted_search_results: "collections.OrderedDict[str, dict]" = collections.OrderedDict()
+sse_viewers: dict = {}
+
+
+def initialize_accounts():
+    """Create the first administrator from env vars and keep the webhook token ready."""
+    accounts.bootstrap_admin_from_env(
+        os.getenv("AUTH_ADMIN_USERNAME"), os.getenv("AUTH_ADMIN_PASSWORD"), app.logger
+    )
+    if not accounts.auth_enabled():
+        return
+    if not str(app.config.get("AUTH_WEBHOOK_TOKEN") or "").strip():
+        config_to_update = app.config.copy()
+        accounts.ensure_webhook_token(config_to_update)
+        save_config(config_to_update)
+        app.config["AUTH_WEBHOOK_TOKEN"] = config_to_update["AUTH_WEBHOOK_TOKEN"]
+    if account_store.count_users() == 0:
+        app.logger.warning(
+            "[AUTH] Sign-in is on but there are no accounts yet. Open MouseSearch to create the "
+            "first administrator, or set AUTH_ADMIN_USERNAME and AUTH_ADMIN_PASSWORD."
+        )
+
+
+async def save_account_settings(changes: dict) -> None:
+    config_to_update = app.config.copy()
+    config_to_update.update(changes)
+    save_config(config_to_update)
+    app.config.update(changes)
+
+
+def _member_account() -> dict | None:
+    """The signed-in account if it is a non-administrator, else ``None``."""
+    account = accounts.current_account_or_none()
+    if account is None or account.get("implicit") or has_capability(account, CAP_ADMIN):
+        return None
+    return account
+
+
+def display_pref(key: str):
+    account = _member_account()
+    prefs = (account or {}).get("prefs") or {}
+    if key in prefs:
+        return prefs[key]
+    return app.config.get(key, FALLBACK_CONFIG[key])
+
+
+def save_display_pref(key: str, value) -> bool:
+    """Save ``value`` for a non-administrator; ``False`` means save the shared default."""
+    account = _member_account()
+    if account is None:
+        return False
+    account_store.update_prefs(account["id"], {key: value})
+    account.setdefault("prefs", {})[key] = value
+    return True
+
+
+def template_config() -> dict:
+    """``app.config`` for page templates, without secrets for non-administrators."""
+    config = dict(app.config)
+    for key in accounts.CONFIG_DEFAULTS:
+        config.pop(key, None)  # the accounts context processor supplies the parsed values
+    if not accounts.is_admin():
+        for key in SECRET_CONFIG_KEYS:
+            config[key] = ""
+    for key in USER_PREF_KEYS:
+        config[key] = display_pref(key)
+    return config
+
+
+def is_mam_host(url: str | None) -> bool:
+    try:
+        host = (urlparse(str(url or "")).hostname or "").lower()
+        api_host = (urlparse(str(app.config.get("MAM_API_URL") or "")).hostname or "").lower()
+    except ValueError:
+        return False
+    if not host:
+        return False
+    return host == api_host or any(host == suffix or host.endswith(f".{suffix}") for suffix in MAM_COOKIE_HOST_SUFFIXES)
+
+
+def thumbnail_url_allowed_for_member(url: str | None) -> bool:
+    """Non-administrators may only proxy images from public hosts, not the LAN."""
+    try:
+        parsed = urlparse(str(url or ""))
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if parsed.scheme not in ("http", "https") or not host:
+        return False
+    if host == "localhost" or "." not in host or host.endswith((".local", ".lan", ".internal", ".home", ".localdomain")):
+        return False
+    try:
+        return ipaddress.ip_address(host).is_global
+    except ValueError:
+        return True
+
+
+def trusted_torrent_snapshot(item: dict, *, vip_active: bool) -> dict:
+    """The fields a download or request needs, taken from a MAM result MouseSearch fetched."""
+    flags = {key: item.get(key) for key in ("free", "personal_freeleech", "fl_vip")}
+    watch_runner.annotate_cost(flags, vip_active=vip_active)
+    return {
+        "id": str(item.get("id") or "").strip(),
+        "title": html.unescape(str(item.get("title") or "")),
+        "author": parse_mam_metadata(item.get("author_info", "")),
+        "narrator": parse_mam_metadata(item.get("narrator_info", "")),
+        "size": str(item.get("size") or ""),
+        "main_cat": str(item.get("main_cat") or ""),
+        "catname": str(item.get("catname") or ""),
+        "filetype": str(item.get("filetype") or item.get("filetypes") or ""),
+        "series_info": item.get("series_info") or "",
+        "free": flags.get("free") or 0,
+        "personal_freeleech": flags.get("personal_freeleech") or 0,
+        "fl_vip": flags.get("fl_vip") or 0,
+        "vip_freeleech": flags["vip_freeleech"],
+        "is_free": bool(flags["is_free"]),
+        "download_link": str(item.get("download_link") or ""),
+    }
+
+
+def remember_search_result(item: dict, *, vip_active: bool) -> None:
+    snapshot = trusted_torrent_snapshot(item, vip_active=vip_active)
+    if not snapshot["id"].isdigit() or not snapshot["download_link"]:
+        return
+    trusted_search_results[snapshot["id"]] = {"at": time.monotonic(), "torrent": snapshot}
+    trusted_search_results.move_to_end(snapshot["id"])
+    while len(trusted_search_results) > TRUSTED_RESULT_CACHE_MAX_ENTRIES:
+        trusted_search_results.popitem(last=False)
+
+
+async def mam_vip_active() -> bool:
+    try:
+        vip_until = ((await fetch_mam_json_load()) or {}).get("vip_until")
+        if vip_until:
+            return datetime.fromisoformat(str(vip_until).strip().replace(" ", "T")) > datetime.utcnow()
+    except Exception:
+        pass
+    return False
+
+
+async def lookup_mam_torrent(torrent_id) -> dict | None:
+    """A trusted snapshot of MAM torrent ``torrent_id``, or ``None`` if it can't be confirmed.
+
+    Uses the result MouseSearch returned from a recent search; failing that,
+    asks MAM for that torrent id and only accepts a result with the same id.
+    """
+    tid = str(torrent_id or "").strip()
+    if not tid.isdigit():
+        return None
+    cached = trusted_search_results.get(tid)
+    if cached and time.monotonic() - cached["at"] < TRUSTED_RESULT_CACHE_TTL_SECONDS:
+        return dict(cached["torrent"])
+    try:
+        items = await watch_mam_search({
+            "tor[id]": tid,
+            "tor[searchType]": "all",
+            "tor[searchIn]": "torrents",
+            "dlLink": "true",
+            "perpage": 5,
+        })
+        vip_active = await mam_vip_active()
+    except Exception as e:
+        app.logger.warning(f"[ACCOUNTS] Could not look up torrent {tid} on MAM: {e}")
+        return None
+    for item in items:
+        if str(item.get("id") or "").strip() == tid:
+            remember_search_result(item, vip_active=vip_active)
+            cached = trusted_search_results.get(tid)
+            return dict(cached["torrent"]) if cached else None
+    return None
+
+
+async def build_member_download_payload(incoming: dict, torrent: dict, *, allow_wedge: bool, added_by: str) -> dict:
+    """Download payload for a non-administrator: everything but the category comes from MAM."""
+    payload = {
+        key: torrent[key]
+        for key in ("id", "title", "author", "narrator", "size", "main_cat", "catname", "filetype",
+                    "series_info", "free", "personal_freeleech", "fl_vip", "vip_freeleech")
+    }
+    payload["torrent_url"] = payload["download_link"] = torrent["download_link"]
+    payload["year"] = incoming.get("year")
+    payload["use_personal_freeleech"] = allow_wedge and coerce_bool(incoming.get("use_personal_freeleech"), False)
+    payload["added_by"] = added_by
+    requested_category = str(incoming.get("category") or "").strip()
+    if not requested_category:
+        payload["category"] = ""
+    elif torrent_client:
+        try:
+            if requested_category in (await torrent_client.get_categories() or {}):
+                payload["category"] = requested_category
+        except Exception:
+            pass  # unknown category -> the configured default
+    return payload
+
+
+def request_required_response(account: dict, message: str, torrent_id) -> tuple[dict, int]:
+    return {
+        "status": "request_required",
+        "message": message,
+        "error": message,
+        "torrent_id": str(torrent_id or ""),
+        "can_request": has_capability(account, CAP_REQUEST),
+    }, 403
+
+
+async def add_torrent_for_member(incoming: dict, account: dict) -> tuple[dict, int]:
+    """``/client/add`` for non-administrators: verify with MAM, then apply the download policy."""
+    torrent = await lookup_mam_torrent(incoming.get("id"))
+    if torrent is None:
+        return {"error": "MouseSearch couldn't confirm this torrent with MyAnonaMouse. Search again and retry."}, 502
+    allowed, reason = direct_download_decision(account, is_free=torrent["is_free"])
+    if not allowed:
+        return request_required_response(account, reason, torrent["id"])
+    unrestricted = account.get("download_policy") == POLICY_UNRESTRICTED
+    payload = await build_member_download_payload(
+        incoming, torrent, allow_wedge=unrestricted, added_by=account["username"]
+    )
+    result, status_code = await add_torrent_to_client(payload, allow_auto_personal_freeleech=unrestricted)
+    if result.get("status") == "insufficient_buffer":
+        return request_required_response(
+            account, "There isn't enough upload buffer on the shared account for this download.", torrent["id"]
+        )
+    if status_code == 200:
+        app.logger.info(f"[DOWNLOAD] {account['username']} added torrent {torrent['id']} ('{torrent['title']}')")
+    return result, status_code
+
+
+async def download_requested_torrent(item: dict, *, approver: dict, use_personal_freeleech: bool, category: str):
+    """Approving a book request: download it as the approving administrator would."""
+    torrent = await lookup_mam_torrent(item["torrent_id"]) or dict(item.get("payload") or {})
+    if not torrent.get("download_link"):
+        return {"error": "MouseSearch couldn't confirm this torrent with MyAnonaMouse anymore."}, 502
+    payload = {key: value for key, value in torrent.items() if key not in ("is_free", "download_link")}
+    payload["torrent_url"] = payload["download_link"] = torrent["download_link"]
+    payload["use_personal_freeleech"] = use_personal_freeleech
+    payload["added_by"] = item.get("username") or ""
+    payload["approved_by"] = approver.get("username") or ""
+    if category:
+        payload["category"] = category
+    return await add_torrent_to_client(payload)
+
+
+async def broadcast_payload(payload: dict, *, user_ids=None, admins: bool = False):
+    """Send a payload to connected SSE clients.
+
+    By default everyone gets it (MAM balance events only go to administrators).
+    ``admins=True`` limits it to administrators; ``user_ids`` sends it to those
+    accounts (plus administrators when ``admins`` is also set).
+    """
     payload_json = json.dumps(payload)
-    disconnected = set()
+    admin_only = admins or payload.get("event") in ADMIN_ONLY_SSE_EVENTS
+    targets = set(user_ids) if user_ids is not None else None
     # Fix for "Set changed size during iteration" error
     for queue in list(connected_websockets):
+        viewer = sse_viewers.get(queue) or {"user_id": None, "admin": True}
+        if targets is not None:
+            if viewer["user_id"] not in targets and not (admins and viewer["admin"]):
+                continue
+        elif admin_only and not viewer["admin"]:
+            continue
         try:
             await queue.put(payload_json)
         except Exception:
             # Remove immediately, safe because we are iterating a list copy
             connected_websockets.discard(queue)
+            sse_viewers.pop(queue, None)
 
-async def broadcast_toast(message: str, category: str = "primary"):
-    """Broadcast a toast notification to all connected SSE clients."""
-    await broadcast_payload({"event": "toast", "message": message, "type": category})
+async def broadcast_toast(message: str, category: str = "primary", *, admins: bool = False):
+    """Broadcast a toast notification to connected SSE clients."""
+    await broadcast_payload({"event": "toast", "message": message, "type": category}, admins=admins)
+
+
+account_routes.configure(save_settings=save_account_settings)
+account_requests.configure(
+    lookup_torrent=lookup_mam_torrent,
+    download=download_requested_torrent,
+    notify=broadcast_payload,
+)
     
 @app.route('/calculate_hash', methods=['POST'])
 async def get_torrent_hash():
@@ -5557,10 +5859,7 @@ async def mam_search():
         return await render_template(
             "partials/results.html",
             error_message="Login failed",
-            RESULTS_DISPLAY_FIELDS=app.config.get(
-                "RESULTS_DISPLAY_FIELDS",
-                FALLBACK_CONFIG["RESULTS_DISPLAY_FIELDS"]
-            ),
+            RESULTS_DISPLAY_FIELDS=display_pref("RESULTS_DISPLAY_FIELDS"),
         )
     query = request.args.get("query", "").strip()
     search_started_at = time.monotonic()
@@ -5625,7 +5924,7 @@ async def mam_search():
         else:
             lang_ids = [str(language_dict.get(lang_value, 1))]
 
-    results_sort_mode = request.args.get("sort_mode") or app.config.get("RESULTS_SORT_MODE")
+    results_sort_mode = request.args.get("sort_mode") or display_pref("RESULTS_SORT_MODE")
     params = {
         "tor[sortType]": mam_sort_type_for_results_sort_mode(results_sort_mode),
         "perpage": app.config.get("MAX_SEARCH_RESULTS", FALLBACK_CONFIG["MAX_SEARCH_RESULTS"]),
@@ -5761,6 +6060,7 @@ async def mam_search():
             if not language_name:
                 language_name = item.get("lang_code") or item.get("language") or "Unknown"
             item["language_name"] = language_name
+            remember_search_result(item, vip_active=is_vip_active)
 
         # ... Rest of your function ...
         client_status_data = await torrent_client.get_status() if torrent_client else {"status": "error"}
@@ -5837,10 +6137,7 @@ async def mam_search():
                 FALLBACK_CONFIG["TYPE_SPECIFIC_TORRENT_CATEGORIES"],
             ),
             IS_VIP_ACTIVE=is_vip_active,
-            RESULTS_DISPLAY_FIELDS=app.config.get(
-                "RESULTS_DISPLAY_FIELDS",
-                FALLBACK_CONFIG["RESULTS_DISPLAY_FIELDS"]
-            ),
+            RESULTS_DISPLAY_FIELDS=display_pref("RESULTS_DISPLAY_FIELDS"),
         )
         if display_results and hardcover_enrichment_is_active():
             initialize_hardcover_enrichment_batch(search_id, copy.deepcopy(display_results))
@@ -5860,10 +6157,7 @@ async def mam_search():
                 "TYPE_SPECIFIC_TORRENT_CATEGORIES",
                 FALLBACK_CONFIG["TYPE_SPECIFIC_TORRENT_CATEGORIES"],
             ),
-            RESULTS_DISPLAY_FIELDS=app.config.get(
-                "RESULTS_DISPLAY_FIELDS",
-                FALLBACK_CONFIG["RESULTS_DISPLAY_FIELDS"]
-            ),
+            RESULTS_DISPLAY_FIELDS=display_pref("RESULTS_DISPLAY_FIELDS"),
         )
 
 @app.route("/")
@@ -5899,7 +6193,7 @@ async def index():
         LANGUAGE_MAP=language_dict,
         DEFAULT_LANGUAGE_ID=language_dict.get("English", 1),
         MAM_SORTED_RESULT_MODES=sorted(MAM_SORT_TYPES_BY_RESULTS_SORT_MODE),
-        **app.config
+        **template_config()
     )
     
 
@@ -6063,6 +6357,9 @@ FETCH_SEMAPHORE = asyncio.Semaphore(200)
 async def proxy_thumbnail():
     url = request.args.get("url")
     if not url or UPSTREAM_CLIENT is None: return "Error", 400
+    member_limits = not accounts.is_admin()
+    if member_limits and not thumbnail_url_allowed_for_member(url):
+        return "Error", 400
     
     cache_enabled = app.config.get("ENABLE_FILESYSTEM_THUMBNAIL_CACHE", True)
     
@@ -6091,12 +6388,15 @@ async def proxy_thumbnail():
         current_url = url
         
         while redirect_count < 3:
-            # Disable auto-follow so we can inspect the headers ourselves
+            if member_limits and not thumbnail_url_allowed_for_member(current_url):
+                return "Error", 400
+            # Disable auto-follow so we can inspect the headers ourselves.
+            # MAM cookies are only attached on MAM hosts, at every hop.
             r = await send_mam_stream(
                 "GET",
                 current_url,
                 headers=fwd_headers,
-                cookies=mam_session_cookies,
+                cookies=mam_session_cookies if is_mam_host(current_url) else None,
                 follow_redirects=False,
             )
             
@@ -6207,6 +6507,8 @@ async def update_settings():
         "KINDLE_AUTO_SEND",
     }
     for key in FALLBACK_CONFIG.keys():
+        if key in accounts.CONFIG_DEFAULTS:
+            continue  # sign-in settings are saved through /api/auth/settings
         if key in boolean_fields: config_to_update[key] = key in form
         elif key in form: config_to_update[key] = form[key]
 
@@ -6384,6 +6686,8 @@ async def update_result_display_fields():
         return jsonify({"status": "error", "message": "Missing fields."}), 400
 
     normalized = normalize_result_display_fields(fields, [])
+    if save_display_pref("RESULTS_DISPLAY_FIELDS", normalized):
+        return jsonify({"status": "success", "fields": normalized})
     config_to_update = app.config.copy()
     config_to_update["RESULTS_DISPLAY_FIELDS"] = normalized
     save_config(config_to_update)
@@ -6398,6 +6702,8 @@ async def update_results_sort_mode():
     if requested_sort_mode not in RESULTS_SORT_MODES:
         return jsonify({"status": "error", "message": "Invalid results sort mode."}), 400
 
+    if save_display_pref("RESULTS_SORT_MODE", requested_sort_mode):
+        return jsonify({"status": "success", "sort_mode": requested_sort_mode})
     config_to_update = app.config.copy()
     config_to_update["RESULTS_SORT_MODE"] = requested_sort_mode
     save_config(config_to_update)
@@ -6413,6 +6719,8 @@ async def update_default_search_filters():
         return jsonify({"status": "error", "message": "Missing filters."}), 400
 
     normalized = normalize_search_filter_defaults(filters)
+    if save_display_pref("SEARCH_FILTER_DEFAULTS", normalized):
+        return jsonify({"status": "success", "message": "Default filters saved.", "filters": normalized})
     config_to_update = app.config.copy()
     config_to_update["SEARCH_FILTER_DEFAULTS"] = normalized
     save_config(config_to_update)
@@ -6797,9 +7105,9 @@ async def auto_send_to_kindle(hash_val: str, book_info: dict | None = None) -> b
         if hash_val in metadata:
             metadata[hash_val]["kindle_sent_at"] = datetime.now().isoformat()
             save_database(metadata)
-        await broadcast_toast(f"Sent '{label}' to Kindle.", "success")
+        await broadcast_toast(f"Sent '{label}' to Kindle.", "success", admins=True)
     else:
-        await broadcast_toast(f"Auto Send to Kindle failed for '{label}': {message}", "warning")
+        await broadcast_toast(f"Auto Send to Kindle failed for '{label}': {message}", "warning", admins=True)
     return success
 
 
@@ -6853,10 +7161,34 @@ async def test_kindle_settings():
     return jsonify({"status": "success", "message": message})
 
 
+def refresh_sse_viewer(viewer: dict) -> bool:
+    """Re-check an open event stream's account; ``False`` once it may no longer listen."""
+    method = viewer.get("auth_method")
+    if method == "session":
+        user = account_store.resolve_session(viewer.get("session_token"))
+    elif method == "proxy":
+        user = account_store.get_user(viewer.get("user_id"))
+        user = user if user and user["enabled"] else None
+    else:
+        return True
+    if user is None:
+        return False
+    viewer["admin"] = has_capability(user, CAP_ADMIN)
+    return True
+
+
 @app.route('/events')
 async def events():
     """Server-Sent Events endpoint with heartbeat to prevent timeouts."""
     queue = asyncio.Queue()
+    account = accounts.current_account_or_none() or {}
+    viewer = {
+        "user_id": account.get("id"),
+        "admin": accounts.is_admin(account),
+        "auth_method": getattr(g, "auth_method", None),
+        "session_token": getattr(g, "session_token", None),
+    }
+    sse_viewers[queue] = viewer
     connected_websockets.add(queue)
     connected_at = time.monotonic()
     client_ip = _client_ip_from_headers()
@@ -6874,9 +7206,12 @@ async def events():
                 except asyncio.TimeoutError:
                     # No message received in 15s; send a comment (heartbeat)
                     # Comments start with ':' and are ignored by the browser EventSource
+                    if not refresh_sse_viewer(viewer):
+                        break  # signed out, disabled or demoted to nothing: end the stream
                     yield ": keep-alive\n\n"
         finally:
             connected_websockets.discard(queue)
+            sse_viewers.pop(queue, None)
             connection_duration = time.monotonic() - connected_at
             app.logger.debug(
                 f"[SSE] Client disconnected ip={client_ip} "

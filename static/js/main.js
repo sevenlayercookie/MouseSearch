@@ -3127,7 +3127,8 @@ function initializeEventStream() {
                     }
                     break;
                 default:
-                    console.warn('[SSE] Unknown event type:', data.event);
+                    // Other scripts (accounts.js) listen for their own events.
+                    window.dispatchEvent(new CustomEvent('mousesearch:event', { detail: data }));
             }
         } catch (error) {
             console.error('[SSE] Failed to parse event data:', error);
@@ -3574,6 +3575,8 @@ function hideMamNotConfiguredPrompt() {
 }
 
 function loadMamUserData() {
+    // The shared MAM account's details are only shown to administrators.
+    if (window.IS_ADMIN === false) return;
     fetch(`${APP_BASE}/mam/user_data`, { cache: "no-store" })
         .then(async response => {
             const data = await response.json().catch(() => ({}));
@@ -3952,6 +3955,8 @@ function updateMamProxyStatusPanel(proxyStatus) {
 }
 
 async function fetchPublicIP() {
+    // The network panel lives in the administrator's settings.
+    if (window.IS_ADMIN === false) return;
     const fetchIpRoute = async (route) => {
         try {
             const response = await fetch(`${APP_BASE}/system/public_ip?route=${route}`);
@@ -8138,11 +8143,12 @@ document.addEventListener("DOMContentLoaded", async function () {
         const bookModal = bootstrap.Modal.getOrCreateInstance(bookModalEl);
 
         const settingsEl = document.getElementById('settingsOffcanvas');
-        const settingsOffcanvas = bootstrap.Offcanvas.getOrCreateInstance(settingsEl);
+        // Absent for non-administrators.
+        const settingsOffcanvas = settingsEl ? bootstrap.Offcanvas.getOrCreateInstance(settingsEl) : null;
 
         // Close everything first (clean slate)
         bookModal.hide();
-        settingsOffcanvas.hide();
+        settingsOffcanvas?.hide();
 
         if (event.state) {
             // --- STATE: BOOK DETAILS ---
@@ -8152,7 +8158,7 @@ document.addEventListener("DOMContentLoaded", async function () {
             }
             // --- STATE: SETTINGS ---
             else if (event.state.type === 'settings') {
-                settingsOffcanvas.show();
+                settingsOffcanvas?.show();
             }
             // --- STATE: SEARCH RESULTS ---
             else if (event.state.type === 'search') {
@@ -8814,6 +8820,17 @@ document.addEventListener("DOMContentLoaded", async function () {
                     new bootstrap.Modal(document.getElementById('insufficientBufferModal')).show();
 
                     if (button) button.disabled = false;
+                    return;
+                }
+
+                // 1b. This account needs an administrator's approval for this one
+                if (data.status === 'request_required') {
+                    if (button) button.disabled = false;
+                    if (window.MouseSearchRequests?.offerRequest) {
+                        window.MouseSearchRequests.offerRequest(downloadData, data, button);
+                    } else {
+                        showToast(data.message, 'warning');
+                    }
                     return;
                 }
 
