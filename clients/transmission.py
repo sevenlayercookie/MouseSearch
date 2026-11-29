@@ -512,7 +512,7 @@ class TransmissionClient(TorrentClient):
         fields = [
             "hashString", "name", "downloadDir", "totalSize", "comment", "labels",
             "percentDone", "rateDownload", "rateUpload", "status",
-            "errorString", "eta", "queuePosition", "trackerStats"
+            "errorString", "eta", "queuePosition", "trackerStats", "secondsSeeding"
         ]
         
         try:
@@ -541,6 +541,7 @@ class TransmissionClient(TorrentClient):
                         'eta': t.get('eta', -1),
                         'state': self._map_status(t.get('status', 0)),
                         'tracker_error': self._extract_tracker_error(t),
+                        'seeding_seconds': self._get_any(t, 'seconds_seeding', 'secondsSeeding'),
                     }, hash_val=h)
             
             return {'torrents': self.normalize_torrent_info_map(torrents_by_hash)}

@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import app as app_module
-from accounts import book_requests, core, notifications, store, wishes
+from accounts import book_requests, core, notifications, seeding, store, wishes
 from watches import store as watch_store
 from accounts.permissions import direct_download_decision
 
@@ -176,6 +176,7 @@ class AppAuthTestCase(unittest.IsolatedAsyncioTestCase):
             patch.object(app_module, "save_config", lambda config: None),
             patch.object(app_module, "watch_mam_search", AsyncMock(return_value=[])),
             patch.object(app_module, "fetch_mam_json_load", AsyncMock(return_value={})),
+            patch.object(app_module, "fetch_mam_download_check", AsyncMock(return_value=None)),
             patch.object(app_module, "add_torrent_to_client",
                          AsyncMock(return_value=({"message": "Added", "hash": "ab" * 20}, 200))),
         ]
@@ -1129,6 +1130,116 @@ MAM_BONUS = [
     {"timestamp": 1793333114.7425, "amount": -1, "type": "wedgePF", "tid": 817683, "title": "Hunter &amp; Prey",
      "other_userid": None, "other_name": None},
 ]
+
+
+class SeedingWatchTests(AppAuthTestCase):
+    HOURS = 3600
+
+    def download(self, tid, hash_char, *, username="kid", days_ago=0):
+        item = store.record_download(username=username, torrent_id=tid, torrent_hash=hash_char * 40,
+                                     title=f"Book {tid}", size_bytes=1)
+        if days_ago:
+            when = (store.utc_now() - timedelta(days=days_ago)).isoformat()
+            store._get_conn().execute("UPDATE downloads SET created_at = ? WHERE id = ?", (when, item["id"]))
+            store._get_conn().commit()
+        return item
+
+    @staticmethod
+    def fake_client(torrents, *, connected=True):
+        async def get_info(hashes):
+            return {"torrents": {h: t for h, t in torrents.items() if h in hashes}}
+
+        async def is_connected():
+            return connected
+        return get_info, is_connected
+
+    async def test_downloads_that_stop_before_72_hours_are_at_risk(self):
+        self.add_user("kid", policy="unrestricted")
+        self.download("1", "a")                 # seeding happily
+        self.download("2", "b")                 # paused at 10 hours
+        self.download("3", "c")                 # removed from the client
+        self.download("4", "d")                 # done: 80 hours, then paused
+        self.download("5", "e", days_ago=31)    # too old to matter
+        self.download("6", "f")                 # errored while downloading
+        torrents = {
+            "a" * 40: {"state": "uploading", "seeding_seconds": 5 * self.HOURS},
+            "b" * 40: {"state": "pausedUP", "seeding_seconds": 10 * self.HOURS},
+            "d" * 40: {"state": "pausedUP", "seeding_seconds": 80 * self.HOURS},
+            "e" * 40: {"state": "pausedUP", "seeding_seconds": 0},
+            "f" * 40: {"state": "error", "seeding_seconds": 0},
+        }
+        risks = await seeding.check(*self.fake_client(torrents))
+        found = {r["torrent_id"]: r for r in risks}
+        self.assertEqual(set(found), {"2", "3", "6"})
+        self.assertEqual(found["2"]["seeded_hours"], 10.0)
+        self.assertEqual(found["2"]["needed_hours"], 62.0)
+        self.assertEqual(found["2"]["username"], "kid")
+        self.assertEqual(found["3"]["state_text"], "removed from the torrent client")
+        self.assertEqual(found["6"]["state_text"], "errored in the torrent client")
+        # Satisfied downloads are done with, even once paused or removed.
+        self.assertIsNotNone(store._get_conn().execute(
+            "SELECT satisfied_at FROM downloads WHERE torrent_id = '4'").fetchone()[0])
+        # A seeding time never goes backwards, so a re-added torrent keeps what it had.
+        torrents["b" * 40] = {"state": "uploading", "seeding_seconds": 2 * self.HOURS}
+        risks = await seeding.check(*self.fake_client(torrents))
+        self.assertEqual({r["torrent_id"] for r in risks}, {"3", "6"})
+        self.assertEqual(store._get_conn().execute(
+            "SELECT seeded_seconds FROM downloads WHERE torrent_id = '2'").fetchone()[0], 10 * self.HOURS)
+
+    async def test_a_quiet_or_failing_client_changes_nothing(self):
+        self.download("1", "a")
+        self.assertIsNone(await seeding.check(*self.fake_client({}, connected=False)))
+
+        async def broken(hashes):
+            return {"error": "Batch fetch failed"}
+        self.assertIsNone(await seeding.check(broken, self.fake_client({})[1]))
+        self.assertEqual(seeding.risks(), [])
+        # Connected and genuinely gone: that's a removal.
+        self.assertEqual([r["torrent_id"] for r in await seeding.check(*self.fake_client({}))], ["1"])
+
+    async def test_seeding_time_is_estimated_when_the_client_doesnt_say(self):
+        item = self.download("1", "a")
+        torrents = {"a" * 40: {"state": "uploading", "seeding_seconds": None}}
+        await seeding.check(*self.fake_client(torrents))
+        # An hour later, still seeding.
+        earlier = (store.utc_now() - timedelta(hours=1)).isoformat()
+        store._get_conn().execute("UPDATE downloads SET client_checked_at = ? WHERE id = ?", (earlier, item["id"]))
+        store._get_conn().commit()
+        await seeding.check(*self.fake_client(torrents))
+        seconds = store._get_conn().execute("SELECT seeded_seconds FROM downloads WHERE id = ?", (item["id"],)).fetchone()[0]
+        self.assertAlmostEqual(seconds, self.HOURS, delta=60)
+
+    async def test_redownloads_replace_old_copies_and_warnings_can_be_dismissed(self):
+        self.download("2", "b")
+        self.download("2", "c")  # downloaded again: a new copy
+        self.download("3", "d")
+        risks = await seeding.check(*self.fake_client({"c" * 40: {"state": "pausedUP", "seeding_seconds": 0}}))
+        self.assertEqual(sorted(r["torrent_id"] for r in risks), ["2", "3"])
+        dismissed = next(r for r in risks if r["torrent_id"] == "3")
+        admin_client = await self.sign_in("admin", self.app.test_client())
+        response = await admin_client.delete(f"/api/seeding-risks/{dismissed['download_id']}", headers=SAME_ORIGIN)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([r["torrent_id"] for r in seeding.risks()], ["2"])
+        kid = self.add_user("kid")
+        kid_client = await self.sign_in("kid", self.app.test_client())
+        other = seeding.risks()[0]["download_id"]
+        self.assertEqual((await kid_client.delete(f"/api/seeding-risks/{other}", headers=SAME_ORIGIN)).status_code, 403)
+
+    async def test_account_health_lists_them(self):
+        self.download("2", "b", username="admin")
+        await seeding.check(*self.fake_client({"b" * 40: {"state": "pausedUP", "seeding_seconds": 0}}))
+        data = app_module.with_seeding_risks({"alerts": []})
+        self.assertEqual([r["torrent_id"] for r in data["seeding_risks"]], ["2"])
+        self.assertIn("stopped seeding before 72 hours", data["alerts"][0]["text"])
+
+
+class SeedingTimeFromClientsTests(unittest.TestCase):
+    def test_each_client_name_for_seeding_time_is_understood(self):
+        from clients.qbittorrent import QBittorrentClient
+        client = QBittorrentClient.__new__(QBittorrentClient)
+        self.assertEqual(client.normalize_torrent_info({"hash": "A", "seeding_time": 7200})["seeding_seconds"], 7200)
+        self.assertEqual(client.normalize_torrent_info({"hash": "A", "secondsSeeding": "60"})["seeding_seconds"], 60)
+        self.assertIsNone(client.normalize_torrent_info({"hash": "A"})["seeding_seconds"])
 
 
 class MamDownloadBudgetTests(unittest.TestCase):

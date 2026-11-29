@@ -96,6 +96,25 @@
                 <div class="progress-bar ${barTone}" style="width: ${pct}%"></div></div>
             </div>` : '';
 
+        const risks = data.seeding_risks || [];
+        const risksHtml = risks.length ? `
+            <div class="small fw-semibold mb-1">Stopped before 72 hours of seeding</div>
+            <ul class="list-group small mb-3">${risks.map((risk) => {
+                const title = escapeHtml(risk.title || `Torrent ${risk.torrent_id}`);
+                const link = risk.torrent_id ? `<a href="#book=${encodeURIComponent(risk.torrent_id)}" data-open-book="${escapeHtml(risk.torrent_id)}"
+                    data-title="${escapeHtml(risk.title)}" class="link-body-emphasis fw-semibold">${title}</a>` : `<span class="fw-semibold">${title}</span>`;
+                const seeded = risk.seeded_hours === null || risk.seeded_hours === undefined
+                    ? 'seeding time unknown' : `seeded ${risk.seeded_hours} of 72 hours`;
+                return `<li class="list-group-item bonus-debit d-flex justify-content-between align-items-start gap-2">
+                    <div class="min-w-0">
+                      <div>${link}${risk.username ? ` <span class="text-body-secondary">for ${escapeHtml(risk.username)}</span>` : ''}</div>
+                      <div class="text-body-secondary">${escapeHtml(risk.state_text)} · ${seeded}${risk.deadline ? ` · seed by ${escapeHtml(when(risk.deadline))}` : ''}</div>
+                    </div>
+                    <button type="button" class="btn btn-sm btn-link text-body-secondary p-0 flex-shrink-0" data-dismiss-risk="${escapeHtml(risk.download_id)}"
+                      title="Stop warning about this one">Dismiss</button>
+                  </li>`;
+            }).join('')}</ul>` : '';
+
         const shown = (data.groups || []).filter((group) => group.count || ['sSat', 'inactUnsat', 'leeching'].includes(group.key));
         const tiles = shown.map((group) => {
             const tone = group.tone === 'danger' ? 'border-danger bg-danger-subtle text-danger-emphasis'
@@ -131,7 +150,7 @@
             </details>` : '<div class="small text-body-secondary">No wedges or gifts yet.</div>';
 
         $('mam-health-body').classList.remove('text-body-secondary');
-        $('mam-health-body').innerHTML = `${unsatHtml}
+        $('mam-health-body').innerHTML = `${risksHtml}${unsatHtml}
             <div class="row g-2 mb-2">${tiles}</div>
             ${facts.length ? `<div class="small text-body-secondary mb-2">${facts.join(' · ')}</div>` : ''}
             ${clients ? `<div class="small fw-semibold mt-2">Clients MyAnonaMouse sees</div><ul class="list-group list-group-flush small">${clients}</ul>` : ''}
@@ -185,6 +204,20 @@
         setInterval(() => { if (!document.hidden) load(); }, 30 * 60 * 1000);
         $('mam-health-refresh').addEventListener('click', () => load(true));
         $('mam-health').addEventListener('click', async (event) => {
+            const dismiss = event.target.closest('[data-dismiss-risk]');
+            if (dismiss) {
+                dismiss.disabled = true;
+                try {
+                    const response = await fetch(`${BASE}/api/seeding-risks/${encodeURIComponent(dismiss.dataset.dismissRisk)}`, {
+                        method: 'DELETE', headers: { Accept: 'application/json' } });
+                    if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || 'Couldn\'t dismiss it.');
+                    await load(true);
+                } catch (error) {
+                    dismiss.disabled = false;
+                    window.showToast?.(error.message, 'danger');
+                }
+                return;
+            }
             const link = event.target.closest('[data-open-book]');
             if (!link || typeof window.MouseSearchOpenBook !== 'function') return;
             event.preventDefault();

@@ -1787,11 +1787,13 @@ input:disabled, select:disabled {
 .min-w-0 { min-width: 0; }
 
 /* Account health: wedges and gifts, a faint tint and an edge mark for what came in or went out */
-.mam-health-bonus .bonus-credit {
+.mam-health-bonus .bonus-credit,
+#mam-health .bonus-credit {
   background-color: rgba(var(--bs-success-rgb), .06);
   box-shadow: inset 3px 0 0 rgba(var(--bs-success-rgb), .55);
 }
-.mam-health-bonus .bonus-debit {
+.mam-health-bonus .bonus-debit,
+#mam-health .bonus-debit {
   background-color: rgba(var(--bs-danger-rgb), .05);
   box-shadow: inset 3px 0 0 rgba(var(--bs-danger-rgb), .45);
 }

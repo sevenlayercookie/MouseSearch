@@ -52,6 +52,7 @@ from accounts import oauth as account_oauth, passkeys as account_passkeys
 from accounts import notifications as account_notifications
 from accounts import limits as account_limits
 from accounts import wishes as account_wishes
+from accounts import seeding as account_seeding
 from accounts.permissions import content_blocked, content_limits, has_content_limits
 from accounts.permissions import CAP_ADMIN, CAP_DOWNLOAD, CAP_REQUEST, CAP_STATUS, POLICY_UNRESTRICTED, direct_download_decision, has_capability
 
@@ -913,6 +914,17 @@ async def startup():
 
     sync_watches_scheduler_job()
     # Books people asked for that weren't on MAM: each is looked for every few hours.
+    scheduler.add_job(
+        check_seeding_job,
+        'interval',
+        minutes=int(account_seeding.CHECK_EVERY.total_seconds() // 60),
+        id='seeding_check_job',
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
+    scheduler.add_job(check_seeding_job, 'date', run_date=datetime.now() + timedelta(seconds=45),
+                      id='initial_seeding_check_job', replace_existing=True)
     scheduler.add_job(
         check_wishes_job,
         'interval',
@@ -5501,12 +5513,36 @@ async def mam_download_check():
 @app.route('/mam/account-health', methods=['GET'])
 async def mam_account_health():
     """Administrators: snatch breakdown, hit & run risks, clients and wedge/gift history."""
+    refresh = request.args.get("refresh") in ("1", "true")
+    if refresh:
+        await check_seeding_job()  # the client is quick to ask; MAM's part stays rate-limited
     try:
-        data = await fetch_mam_account_health(force=request.args.get("refresh") in ("1", "true"))
+        data = await fetch_mam_account_health(force=refresh)
     except Exception as exc:
         app.logger.warning(f"[MAM-HEALTH] {exc}")
         return jsonify({"error": f"Couldn't load your MyAnonaMouse account: {exc}"}), 502
-    return jsonify(data)
+    return jsonify(with_seeding_risks(data))
+
+
+@app.route('/api/seeding-risks/<int:download_id>', methods=['DELETE'])
+async def dismiss_seeding_risk(download_id: int):
+    """Administrators: stop warning about one download that stopped seeding early."""
+    if not account_store.dismiss_seeding_warning(download_id):
+        return jsonify({"error": "That download isn't in the history."}), 404
+    return jsonify({"ok": True})
+
+
+def with_seeding_risks(data: dict) -> dict:
+    """The health summary plus MouseSearch's own downloads that stopped before 72 hours of seeding."""
+    risks = account_seeding.risks()
+    data = {**data, "seeding_risks": risks}
+    if risks:
+        data["alerts"] = [*data.get("alerts", []), {
+            "tone": "danger",
+            "text": (f"{len(risks)} download{'s' if len(risks) != 1 else ''} from MouseSearch stopped seeding before "
+                     "72 hours. Start seeding again before MyAnonaMouse counts them as hit & runs."),
+        }]
+    return data
 
 
 async def mam_vip_active() -> bool:
@@ -5866,6 +5902,25 @@ async def hardcover_book_search(query: str, account: dict) -> list[dict] | None:
             "has_ebook": meta.get("has_ebook"),
         })
     return books
+
+
+async def torrent_client_connected() -> bool:
+    try:
+        return bool(torrent_client) and (await torrent_client.get_status()).get("status") == "connected"
+    except Exception:
+        return False
+
+
+async def check_seeding_job() -> list[dict] | None:
+    """Ask the torrent client how MouseSearch's recent downloads are seeding (hit & run watch)."""
+    if not torrent_client:
+        return None
+    try:
+        await torrent_client.login()
+        return await account_seeding.check(torrent_client.get_torrent_info_batch, torrent_client_connected)
+    except Exception as exc:
+        app.logger.warning(f"[SEEDING] Check failed: {exc}")
+        return None
 
 
 async def check_wishes_job() -> None:
