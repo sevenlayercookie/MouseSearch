@@ -7819,6 +7819,97 @@ document.addEventListener("DOMContentLoaded", async function () {
         return { applies: true, belowMinimum: false };
     }
 
+    // ---- Warnings before a download: unsatisfied slots, ratio, low seeders ----
+    let confirmAccountCheck = null;  // /mam/download-check for the dialog that's open (administrators)
+    let confirmAccountCheckFor = null;
+
+    async function loadConfirmAccountCheck() {
+        const forData = pendingDownloadData;
+        confirmAccountCheck = null;
+        confirmAccountCheckFor = forData;
+        renderConfirmWarnings();
+        if (window.IS_ADMIN === false) return;  // the shared account's numbers are for administrators
+        try {
+            const response = await fetch(`${APP_BASE}/mam/download-check`, { headers: { Accept: 'application/json' } });
+            if (!response.ok) return;
+            const data = await response.json();
+            if (confirmAccountCheckFor !== forData) return;  // another dialog opened meanwhile
+            confirmAccountCheck = data;
+            renderConfirmWarnings();
+        } catch (error) {
+            // No warnings then; the server still refuses a download past the unsatisfied limit.
+        }
+    }
+
+    function formatBudgetSize(bytes) {
+        const gib = Math.max(0, Number(bytes) || 0) / 1024 ** 3;
+        if (gib >= 1024) return `${(gib / 1024).toFixed(1)} TiB`;
+        if (gib >= 10) return `${Math.round(gib).toLocaleString()} GiB`;
+        if (gib >= 1) return `${gib.toFixed(1)} GiB`;
+        return `${Math.max(1, Math.round(gib * 1024))} MiB`;
+    }
+
+    function renderConfirmWarnings() {
+        const box = document.getElementById('confirm-download-warnings');
+        if (!box) return;
+        const data = pendingDownloadData || {};
+        const check = confirmAccountCheck;
+        const notes = [];  // {tone, html}
+        let blocked = false;
+
+        const unsat = check?.unsat;
+        if (unsat && unsat.limit) {
+            if (unsat.free <= 0) {
+                blocked = true;
+                notes.push({ tone: 'danger', html: `<strong>No unsatisfied slots left</strong> (${unsat.count} of ${unsat.limit}). `
+                    + 'Downloading past the limit blocks downloading on MyAnonaMouse for up to 24 hours. '
+                    + 'Wait until some torrents have finished seeding.' });
+            } else if (unsat.free <= (check.unsat_warn_slots ?? 10)) {
+                notes.push({ tone: 'warning', html: `Only <strong>${unsat.free}</strong> unsatisfied slot${unsat.free === 1 ? '' : 's'} left `
+                    + `(${unsat.count} of ${unsat.limit}).` });
+            }
+        }
+
+        const freeState = computeTorrentFreeleechState(data);
+        const autoWedge = getAutoWedgeState(data);
+        const isFree = freeState.isFreeleech || autoWedge.applies || !!data.use_personal_freeleech;
+        const sizeBytes = parseSizeToBytes(data.size);
+        if (check && !isFree && sizeBytes > 0 && check.download_budget_bytes !== null && check.download_budget_bytes !== undefined) {
+            const floor = Number(check.download_budget_bytes);
+            const vip = Number(check.vip_budget_bytes);
+            const minRatio = Number(check.min_ratio || 1).toFixed(1);
+            const vipRatio = Number(check.vip_ratio || 2).toFixed(1);
+            const wedgeHint = check.wedges > 0
+                ? ` A Freeleech Wedge would make it free (you have ${Number(check.wedges).toLocaleString()}).` : '';
+            if (sizeBytes > floor) {
+                notes.push({ tone: 'danger', html: `<strong>This would drop your ratio below ${minRatio}</strong>, MyAnonaMouse's minimum `
+                    + `(${formatBudgetSize(sizeBytes)} with ${formatBudgetSize(floor)} of room).${wedgeHint}` });
+            } else if (Number.isFinite(vip) && sizeBytes > vip) {
+                notes.push({ tone: 'warning', html: `This would drop your ratio below ${vipRatio}, which VIP needs `
+                    + `(${formatBudgetSize(sizeBytes)} with ${formatBudgetSize(vip)} of room).${wedgeHint}` });
+            } else if (Number.isFinite(vip)) {
+                const large = sizeBytes >= 1024 ** 3;
+                notes.push({ tone: 'secondary', html: `Uses ${formatBudgetSize(sizeBytes)} of your ${formatBudgetSize(vip)} download budget `
+                    + `(to keep &gt;${vipRatio} ratio).${large ? wedgeHint : ''}` });
+            }
+        }
+
+        const seeders = data.seeders === '' || data.seeders === null || data.seeders === undefined ? NaN : Number(data.seeders);
+        if (Number.isFinite(seeders) && seeders <= 1) {
+            notes.push({ tone: 'warning', html: `<strong>${seeders === 0 ? 'No seeders' : 'Only 1 seeder'}.</strong> `
+                + 'If it can\'t finish downloading, it still takes an unsatisfied slot for 2 weeks, even if you delete it.' });
+        }
+
+        box.innerHTML = notes.map((note) => note.tone === 'secondary'
+            ? `<div class="small text-body-secondary mb-2"><i class="bi bi-graph-down me-1"></i>${note.html}</div>`
+            : `<div class="alert alert-${note.tone} small py-2 mb-2"><i class="bi bi-exclamation-triangle-fill me-1"></i>${note.html}</div>`).join('');
+        const confirmButton = document.getElementById('confirm-download-btn');
+        if (confirmButton) {
+            confirmButton.disabled = blocked;
+            confirmButton.classList.toggle('pe-none', blocked);
+        }
+    }
+
     function updateConfirmModalFreeleechUI() {
         if (!confirmModalEl) return;
 
@@ -7898,6 +7989,7 @@ document.addEventListener("DOMContentLoaded", async function () {
             tooltipTarget.setAttribute('data-bs-toggle', 'tooltip');
             refreshTooltip(tooltipTarget);
         }
+        renderConfirmWarnings();
     }
 
     personalFlBtn?.addEventListener('click', function () {
@@ -8415,6 +8507,7 @@ document.addEventListener("DOMContentLoaded", async function () {
             narrator: button.dataset.narrator || "",
             title: button.dataset.title || "Unknown",
             size: button.dataset.size || '0 GiB',
+            seeders: button.dataset.seeders ?? '',
             main_cat: button.dataset.mainCat || '',
             series_info: rawSeries,
             // Source values for the {Genre}/{Format}/{Category} path tokens. Sent to the
@@ -8541,6 +8634,7 @@ document.addEventListener("DOMContentLoaded", async function () {
 
         // Sync Freeleech UI
         updateConfirmModalFreeleechUI();
+        loadConfirmAccountCheck();
 
         confirmModal.show();
     }
@@ -8780,6 +8874,7 @@ document.addEventListener("DOMContentLoaded", async function () {
         dlBtn.dataset.narrator = parseMamJson(data.narrator_info) || "";
         dlBtn.dataset.title = data.title;
         dlBtn.dataset.size = data.size;
+        dlBtn.dataset.seeders = data.seeders ?? '';
         dlBtn.dataset.mainCat = data.main_cat;
         dlBtn.dataset.seriesInfo = data.series_info;
         dlBtn.dataset.catname = data.catname || '';

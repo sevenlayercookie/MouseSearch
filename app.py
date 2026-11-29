@@ -4352,7 +4352,8 @@ async def add_torrent_to_client(
         incoming_data, allow_auto_personal_freeleech=allow_auto_personal_freeleech)
     if status_code == 200:
         try:
-            record_download(incoming_data, result, source=source)
+            recorded = record_download(incoming_data, result, source=source)
+            note_download_added(int(recorded.get("size_bytes") or 0), free=bool(recorded.get("is_free")))
         except Exception as exc:  # the history must never fail a download that worked
             app.logger.warning(f"[DOWNLOAD] Couldn't record the download in the history: {exc}")
     return result, status_code
@@ -4501,6 +4502,12 @@ async def _add_torrent_to_client(
                     'message': f'Insufficient buffer: {round(buffer_gb, 2)} GB available, {round(torrent_size_gb, 2)} GB needed'
                 }, 400
     
+    # Never try to download past MyAnonaMouse's unsatisfied limit: the tracker blocks downloading for a day.
+    blocked = await unsat_limit_message()
+    if blocked:
+        app.logger.warning(f"[DOWNLOAD] Refused torrent {id}: {blocked}")
+        return {'status': 'unsat_limit', 'error': blocked}, 409
+
     auto_organize_warning = None
     hash_val = None
     client_type = app.config.get("TORRENT_CLIENT_TYPE", "qbittorrent").lower()
@@ -5212,6 +5219,7 @@ def trusted_torrent_snapshot(item: dict, *, vip_active: bool) -> dict:
         "vip_freeleech": flags["vip_freeleech"],
         "is_free": bool(flags["is_free"]),
         "download_link": str(item.get("download_link") or ""),
+        "seeders": item.get("seeders"),
     }
 
 
@@ -5402,6 +5410,92 @@ async def fetch_mam_account_health(*, force: bool = False) -> dict:
         data["checked_at"] = datetime.now(timezone.utc).isoformat()
         _mam_health_cache.update(at=time.time(), data=data)
         return data
+
+
+# --------------------------------------------------------------------------- download checks
+# Unsatisfied slots and ratio room, for the Confirm Download dialog and for refusing a
+# download past MyAnonaMouse's unsatisfied limit (which blocks downloading for up to 24 hours).
+MAM_DOWNLOAD_CHECK_TTL_SECONDS = 60
+MAM_UNSAT_WARN_SLOTS = 10  # the dialog mentions unsatisfied slots once this few are left
+_mam_download_check_cache: dict[str, Any] = {"at": 0.0, "data": None}
+_mam_download_check_lock = asyncio.Lock()
+
+
+def summarize_download_check(load: dict) -> dict:
+    unsat = (load.get("snatch_summary") or {}).get("unsat") or {}
+    count, limit = _count(unsat), _count({"count": unsat.get("limit")})
+    try:
+        wedges = int(load.get("wedges") or 0)
+    except (TypeError, ValueError):
+        wedges = 0
+    return {
+        "unsat": {"count": count, "limit": limit, "free": max(0, limit - count)} if limit else None,
+        "download_budget_bytes": mam_download_budget_bytes(load, MAM_MIN_RATIO),
+        "vip_budget_bytes": mam_download_budget_bytes(load, MAM_VIP_RATIO),
+        "min_ratio": MAM_MIN_RATIO,
+        "vip_ratio": MAM_VIP_RATIO,
+        "wedges": wedges,
+        "unsat_warn_slots": MAM_UNSAT_WARN_SLOTS,
+    }
+
+
+async def fetch_mam_download_check(*, max_age: float = MAM_DOWNLOAD_CHECK_TTL_SECONDS) -> dict | None:
+    """Unsatisfied slots, ratio budgets and wedges from jsonLoad.php, cached briefly; ``None`` if MAM can't say."""
+    cached = _mam_download_check_cache["data"]
+    if cached and time.time() - _mam_download_check_cache["at"] < max_age:
+        return cached
+    async with _mam_download_check_lock:
+        if _mam_download_check_cache["data"] is not cached:
+            return _mam_download_check_cache["data"]
+        try:
+            if not await ensure_mam_session_cookie():
+                return None
+            response = await request_mam("GET", f"{app.config['MAM_API_URL']}/jsonLoad.php",
+                                         params={"snatch_summary": ""}, cookies=mam_session_cookies, timeout=10)
+            response.raise_for_status()
+            load = response.json() or {}
+        except Exception as exc:
+            app.logger.warning(f"[DOWNLOAD-CHECK] Couldn't read the MyAnonaMouse account: {exc}")
+            return None
+        data = summarize_download_check(load if isinstance(load, dict) else {})
+        _mam_download_check_cache.update(at=time.time(), data=data)
+        return data
+
+
+def note_download_added(size_bytes: int, *, free: bool) -> None:
+    """Keep the cached check honest until MAM is asked again: one more unsatisfied torrent, less ratio room."""
+    data = _mam_download_check_cache["data"]
+    if not data:
+        return
+    if data.get("unsat"):
+        data["unsat"]["count"] += 1
+        data["unsat"]["free"] = max(0, data["unsat"]["free"] - 1)
+    if not free:
+        for key in ("download_budget_bytes", "vip_budget_bytes"):
+            if data.get(key) is not None:
+                data[key] = max(0, data[key] - max(0, size_bytes))
+
+
+async def unsat_limit_message() -> str:
+    """Why a download must wait ("" when there's a free unsatisfied slot or MAM can't say)."""
+    data = await fetch_mam_download_check()
+    if (data or {}).get("unsat") and data["unsat"]["free"] <= 0:
+        data = await fetch_mam_download_check(max_age=0)  # make sure before refusing
+    unsat = (data or {}).get("unsat")
+    if not unsat or unsat["free"] > 0:
+        return ""
+    return (f"MyAnonaMouse's unsatisfied limit is reached ({unsat['count']} of {unsat['limit']}). "
+            "Trying to download past it blocks downloading for up to 24 hours, so MouseSearch didn't add this. "
+            "Try again once some torrents have finished seeding.")
+
+
+@app.route('/mam/download-check', methods=['GET'])
+async def mam_download_check():
+    """Administrators: what the Confirm Download dialog warns about (unsatisfied slots, ratio room, wedges)."""
+    data = await fetch_mam_download_check(max_age=15)
+    if data is None:
+        return jsonify({"error": "Couldn't read your MyAnonaMouse account."}), 502
+    return jsonify(data)
 
 
 @app.route('/mam/account-health', methods=['GET'])

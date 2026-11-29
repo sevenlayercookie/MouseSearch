@@ -30,8 +30,12 @@ class AddTorrentHelperTests(unittest.IsolatedAsyncioTestCase):
         self.client_patch.start()
         self.monitor_patch = patch.object(app_module, "start_monitoring_loop", Mock())
         self.monitor_patch.start()
+        # MAM can't be asked about unsatisfied slots here unless a test says otherwise.
+        self.check_patch = patch.object(app_module, "fetch_mam_download_check", AsyncMock(return_value=None))
+        self.check_patch.start()
 
     def tearDown(self):
+        self.check_patch.stop()
         self.monitor_patch.stop()
         self.client_patch.stop()
         self.config.stop()
@@ -68,6 +72,40 @@ class AddTorrentHelperTests(unittest.IsolatedAsyncioTestCase):
         await app_module.watch_add_torrent(item, category="books", use_wedge=True)
         self.assertTrue(self.added_url().endswith("&fl"))
         self.assertEqual(self.client.add_torrent.await_args.args[1], "books")
+
+    async def test_never_downloads_past_the_unsatisfied_limit(self):
+        full = app_module.summarize_download_check(
+            {"snatch_summary": {"unsat": {"count": 150, "limit": 150}}, "uploaded_bytes": 10, "downloaded_bytes": 1})
+        with patch.object(app_module, "fetch_mam_download_check", AsyncMock(return_value=full)):
+            result, status = await app_module.add_torrent_to_client(self.payload(), allow_auto_personal_freeleech=False)
+        self.assertEqual(status, 409)
+        self.assertEqual(result["status"], "unsat_limit")
+        self.assertIn("150 of 150", result["error"])
+        self.assertIn("24 hours", result["error"])
+        self.client.add_torrent.assert_not_awaited()
+        # One slot left: it goes ahead.
+        room = app_module.summarize_download_check({"snatch_summary": {"unsat": {"count": 149, "limit": 150}}})
+        with patch.object(app_module, "fetch_mam_download_check", AsyncMock(return_value=room)):
+            _result, status = await app_module.add_torrent_to_client(self.payload(), allow_auto_personal_freeleech=False)
+        self.assertEqual(status, 200)
+
+    def test_download_check_summary_and_bookkeeping(self):
+        gib = 1024 ** 3
+        data = app_module.summarize_download_check({
+            "snatch_summary": {"unsat": {"count": 141, "limit": 150}},
+            "uploaded_bytes": 500 * gib, "downloaded_bytes": 100 * gib, "wedges": "3"})
+        self.assertEqual(data["unsat"], {"count": 141, "limit": 150, "free": 9})
+        self.assertEqual(data["vip_budget_bytes"], 150 * gib)
+        self.assertEqual(data["download_budget_bytes"], 400 * gib)
+        self.assertEqual(data["wedges"], 3)
+        self.assertIsNone(app_module.summarize_download_check({})["unsat"])
+        with patch.dict(app_module._mam_download_check_cache, {"at": 0.0, "data": data}):
+            app_module.note_download_added(2 * gib, free=False)
+            self.assertEqual(data["unsat"]["free"], 8)
+            self.assertEqual(data["vip_budget_bytes"], 148 * gib)
+            app_module.note_download_added(5 * gib, free=True)  # freeleech: a slot, but no ratio
+            self.assertEqual(data["unsat"]["free"], 7)
+            self.assertEqual(data["vip_budget_bytes"], 148 * gib)
 
     async def test_buffer_block_still_applies(self):
         with patch.dict(app_module.app.config, {"BLOCK_DOWNLOAD_ON_LOW_BUFFER": True}), \

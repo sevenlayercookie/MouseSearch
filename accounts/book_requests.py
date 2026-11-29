@@ -74,7 +74,8 @@ def public_request(item: dict, *, for_admin: bool) -> dict:
         # What the Confirm Download dialog needs to build a path and show freeleech status.
         stored = item.get("payload") or {}
         payload["details"] = {key: stored.get(key) for key in (
-            "series_info", "catname", "filetype", "free", "personal_freeleech", "fl_vip", "vip_freeleech")}
+            "series_info", "catname", "filetype", "free", "personal_freeleech", "fl_vip", "vip_freeleech",
+            "seeders")}
         # Where an administrator said this requester's books of this type go ("" = the type's default).
         requester = store.get_user(item["user_id"]) if item.get("user_id") else None
         target = ((requester or {}).get("download_defaults") or {}).get(str(item.get("main_cat") or "")) or {}

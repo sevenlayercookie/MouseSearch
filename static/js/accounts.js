@@ -765,6 +765,7 @@
             vip_freeleech: details.vip_freeleech ?? 0,
             personal_freeleech: details.personal_freeleech ?? 0,
             fl_vip: details.fl_vip ?? 0,
+            seeders: details.seeders ?? '',
             use_personal_freeleech: withWedge,
         };
         const approve = async (data) => {
