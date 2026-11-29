@@ -157,8 +157,16 @@ class TorrentClient(ABC):
         response = await batch(hashes)
         if not isinstance(response, dict) or response.get("error"):
             return None
+        # Clients that say which tracker a torrent uses set "mam_tracker"; others are taken as MAM's.
         return {hash_val: info["tracker_error"] for hash_val, info in (response.get("torrents") or {}).items()
-                if info.get("tracker_error")}
+                if info.get("tracker_error") and info.get("mam_tracker") is not False}
+
+    async def remove_torrent(self, hash_val: str, delete_files: bool = False) -> dict:
+        """Remove a torrent from the client, and its downloaded files when ``delete_files``.
+
+        Returns ``{"ok": True}`` or ``{"error": "..."}``.
+        """
+        return {"error": "This torrent client can't remove torrents from MouseSearch."}
 
     @abstractmethod
     async def get_torrents_with_metadata(self) -> list:

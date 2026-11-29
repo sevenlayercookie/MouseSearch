@@ -1414,13 +1414,22 @@ def record_download(*, username: str = "", torrent_id="", torrent_hash: str | No
     return _download_from_row(row)
 
 
-def recent_download_hashes(limit: int = 20) -> list[dict]:
-    """The newest downloads with a known hash, one per torrent: ``{"torrent_hash", "torrent_id", "title"}``."""
+def downloads_for_hashes(hashes) -> dict[str, dict]:
+    """The newest download MouseSearch recorded for each of these torrent hashes: torrent id, title, who for."""
+    hashes = [str(h).lower() for h in dict.fromkeys(hashes or []) if str(h or "").strip()]
+    if not hashes:
+        return {}
+    found: dict[str, dict] = {}
     with _lock:
-        rows = _get_conn().execute(
-            "SELECT torrent_hash, torrent_id, title, MAX(id) AS id FROM downloads WHERE torrent_hash IS NOT NULL "
-            "GROUP BY torrent_hash ORDER BY id DESC LIMIT ?", (int(limit),)).fetchall()
-    return [{"torrent_hash": row["torrent_hash"], "torrent_id": row["torrent_id"], "title": row["title"]} for row in rows]
+        for start in range(0, len(hashes), 500):  # SQLite's limit on query parameters
+            chunk = hashes[start:start + 500]
+            rows = _get_conn().execute(
+                f"SELECT torrent_hash, torrent_id, title, username FROM downloads "
+                f"WHERE torrent_hash IN ({', '.join('?' for _ in chunk)}) ORDER BY id", chunk).fetchall()
+            for row in rows:
+                found[row["torrent_hash"]] = {"torrent_id": row["torrent_id"], "title": row["title"],
+                                              "username": row["username"]}
+    return found
 
 
 def download_owners(torrent_ids) -> dict[str, str]:

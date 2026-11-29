@@ -365,6 +365,17 @@ class RTorrentClient(TorrentClient):
         except:
             return {"torrents": {}}
 
+    async def remove_torrent(self, hash_val: str, delete_files: bool = False) -> dict:
+        if delete_files:
+            # rTorrent's d.erase leaves the files; MouseSearch won't guess at deleting them itself.
+            return {"error": "rTorrent can't delete the files for MouseSearch. Remove the torrent only, "
+                             "then delete its files yourself."}
+        try:
+            await self._request("d.erase", [str(hash_val).upper()])
+            return {"ok": True}
+        except Exception as exc:
+            return {"error": f"rTorrent couldn't remove it: {exc}"}
+
     async def get_torrents_with_metadata(self):
         """
         Returns list of all torrents with metadata.

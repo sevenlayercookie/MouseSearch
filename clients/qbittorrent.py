@@ -347,25 +347,44 @@ class QBittorrentClient(TorrentClient):
         except APIError as exc:
             return {"error": f"Failed to fetch batch torrent info: {exc}"}
 
+    # Tracker statuses that mean trouble: 4 not working, 5 tracker error (qBittorrent 5's
+    # "torrent not registered"), 6 unreachable.
+    TRACKER_PROBLEM_STATUSES = (4, 5, 6)
+
     async def get_tracker_messages(self, hashes: list[str]) -> dict[str, str] | None:
-        """qBittorrent keeps tracker messages per tracker: one call per torrent."""
+        """What MyAnonaMouse's tracker said about each torrent, when it's a problem.
+
+        qBittorrent keeps tracker messages per tracker: one (quick, local) call per torrent.
+        """
         messages: dict[str, str] = {}
         answered = False
         for hash_val in hashes or []:
             try:
                 trackers = await self._call(self._client.torrents_trackers, torrent_hash=hash_val)
             except Exception:
-                continue  # gone from the client, or a hiccup: the seeding watch covers removals
+                continue  # gone from the client, or a hiccup
             answered = True
             for tracker in self._coerce_mapping_list(trackers):
                 url = str(tracker.get("url") or "")
                 message = str(tracker.get("msg") or "").strip()
-                # Status 4 is "not working"; ** entries are DHT, PeX and LSD.
-                if url.startswith("**") or not message or int(tracker.get("status") or 0) != 4:
+                try:
+                    status = int(tracker.get("status") or 0)
+                except (TypeError, ValueError):
+                    status = 0
+                # ** entries are DHT, PeX and LSD; other trackers aren't MyAnonaMouse's business.
+                if url.startswith("**") or "myanonamouse" not in url.lower() or not message \
+                        or status not in self.TRACKER_PROBLEM_STATUSES:
                     continue
                 messages[str(hash_val).lower()] = message
                 break
         return messages if answered or not hashes else None
+
+    async def remove_torrent(self, hash_val: str, delete_files: bool = False) -> dict:
+        try:
+            await self._call(self._client.torrents_delete, delete_files=bool(delete_files), torrent_hashes=hash_val)
+            return {"ok": True}
+        except Exception as exc:
+            return {"error": f"qBittorrent couldn't remove it: {exc}"}
 
     async def get_api_version(self) -> str:
         try:

@@ -5596,7 +5596,39 @@ def with_seeding_risks(data: dict) -> dict:
             "unsatisfied": account_seeding.unsatisfied() if account_seeding.unsatisfied_loaded() else None,
             "client_checked_at": account_seeding.client_checked_at(),
             "seeding_risks": account_seeding.risks(), "tracker_messages": account_seeding.tracker_messages(),
+            "deleted_torrents": account_seeding.deleted_torrents(),
+            "recently_deleted_url": f"{app.config['MAM_API_URL'].rstrip('/')}/tor/recentlyDeleted.php",
             "alerts": [*data.get("alerts", []), *account_seeding.local_alerts()]}
+
+
+@app.route('/api/deleted-torrents/<torrent_hash>/remove', methods=['POST'])
+async def remove_deleted_torrent(torrent_hash: str):
+    """Administrators: remove a torrent MyAnonaMouse deleted from the torrent client, and its files if asked.
+
+    Only torrents on the deleted list can be removed this way, so this can't remove anything else.
+    """
+    torrent_hash = str(torrent_hash or "").lower()
+    item = next((entry for entry in account_seeding.deleted_torrents() if entry["hash"] == torrent_hash), None)
+    if item is None:
+        return jsonify({"error": "That torrent isn't on the list of torrents deleted from MyAnonaMouse."}), 404
+    if not torrent_client:
+        return jsonify({"error": "No torrent client is set up."}), 400
+    payload = await request.get_json(silent=True) or {}
+    delete_files = bool(payload.get("delete_files"))
+    try:
+        await torrent_client.login()
+        result = await torrent_client.remove_torrent(torrent_hash, delete_files=delete_files)
+    except Exception as exc:
+        result = {"error": f"The torrent client couldn't remove it: {exc}"}
+    name = item["title"] or item["name"] or torrent_hash
+    if result.get("error"):
+        app.logger.warning(f"[DELETED] Couldn't remove '{name}' ({torrent_hash}): {result['error']}")
+        return jsonify({"error": result["error"]}), 502
+    account_seeding.forget_deleted(torrent_hash)
+    who = (accounts.current_account_or_none() or {}).get("username") or ""
+    app.logger.info(f"[DELETED] Removed '{name}' ({torrent_hash}) from the torrent client"
+                    f"{' with its files' if delete_files else ''}{f' (by {who})' if who else ''}.")
+    return jsonify({"ok": True, "deleted_files": delete_files})
 
 
 async def mam_vip_active() -> bool:
@@ -5975,13 +6007,14 @@ async def torrent_client_connected() -> bool:
 
 
 async def check_seeding_job() -> list[dict] | None:
-    """Ask the torrent client what it's doing with MAM's unsatisfied torrents, and for tracker messages."""
+    """Ask the torrent client what it's doing with MAM's unsatisfied torrents, and what the tracker told it
+    about each torrent (which finds torrents deleted from MAM)."""
     if not torrent_client:
         return None
     try:
         await torrent_client.login()
         risks = await account_seeding.check(torrent_client.get_torrent_info_batch, torrent_client_connected)
-        await account_seeding.check_trackers(torrent_client.get_tracker_messages)
+        await account_seeding.check_trackers(torrent_client.get_torrents_with_metadata, torrent_client.get_tracker_messages)
         return risks
     except Exception as exc:
         app.logger.warning(f"[SEEDING] Check failed: {exc}")
@@ -6049,6 +6082,10 @@ async def account_health_watch_job() -> int:
     current = seeding_risk_alerts(account_seeding.risks())
     current.update({alert["key"]: alert["text"] for alert in account_seeding.local_alerts()
                     if alert["key"].startswith("tracker:")})
+    current.update({f"deleted:{item['hash']}": (
+        f"'{item['title'] or item['name']}' was deleted from MyAnonaMouse but is still in your torrent client "
+        f"(the tracker says \u201c{item['message']}\u201d). Remove it, then acknowledge it on MyAnonaMouse.")
+        for item in account_seeding.deleted_torrents()})
     current.update(mam_alerts)
     announced = set(state.get("announced") or [])
     new = {key: text for key, text in current.items() if key not in announced}

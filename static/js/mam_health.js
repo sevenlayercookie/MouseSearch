@@ -11,7 +11,8 @@
     const STALE_MS = 5 * 60 * 1000;
     let loadedAt = 0;
     let loading = false;
-    let unsatOpen = false;  // the unsatisfied list stays open across refreshes
+    const openLists = new Set();  // collapsible lists stay open across refreshes
+    let latest = null;  // the last answer, for the remove confirmations
 
     const BONUS_TEXT = {
         wedgePF: 'Personal freeleech wedge',
@@ -114,7 +115,47 @@
           </li>`;
     }
 
+    // A torrent MyAnonaMouse deleted that's still in the client, with buttons to remove it.
+    function deletedLine(item) {
+        const name = item.title || item.name || item.hash;
+        const title = item.torrent_id ? torrentLink({ title: name, torrent_id: item.torrent_id }) : `<span class="fw-semibold">${escapeHtml(name)}</span>`;
+        return `<li class="list-group-item bonus-debit">
+            <div>${title}${item.username ? ` <span class="text-body-secondary">for ${escapeHtml(item.username)}</span>` : ''}</div>
+            <div class="text-danger">Tracker: “${escapeHtml(item.message)}”</div>
+            ${item.content_path ? `<div class="text-body-secondary text-break">${escapeHtml(item.content_path)}</div>` : ''}
+            <div class="d-flex flex-wrap gap-2 mt-2">
+              <button type="button" class="btn btn-sm btn-outline-secondary" data-remove-deleted="${escapeHtml(item.hash)}">Remove from client</button>
+              <button type="button" class="btn btn-sm btn-outline-danger" data-remove-deleted="${escapeHtml(item.hash)}" data-delete-files="1">Remove and delete files</button>
+            </div>
+          </li>`;
+    }
+
+    async function removeDeleted(button) {
+        const item = (latest?.deleted_torrents || []).find((entry) => entry.hash === button.dataset.removeDeleted);
+        if (!item) return;
+        const name = item.title || item.name || item.hash;
+        const deleteFiles = button.dataset.deleteFiles === '1';
+        const question = deleteFiles
+            ? `Remove “${name}” from your torrent client and delete its files?${item.content_path ? `\n\n${item.content_path}` : ''}\n\nThe files can't be recovered.`
+            : `Remove “${name}” from your torrent client? Its files stay where they are.`;
+        if (!window.confirm(question)) return;
+        button.closest('li').querySelectorAll('button').forEach((each) => { each.disabled = true; });
+        try {
+            const response = await fetch(`${BASE}/api/deleted-torrents/${encodeURIComponent(item.hash)}/remove`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                body: JSON.stringify({ delete_files: deleteFiles }) });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(data.error || `Couldn't remove it (${response.status}).`);
+            window.showToast?.(`Removed “${name}”${deleteFiles ? ' and its files' : ''} from your torrent client.`, 'success');
+            await load(true);
+        } catch (error) {
+            button.closest('li').querySelectorAll('button').forEach((each) => { each.disabled = false; });
+            window.showToast?.(error.message, 'danger');
+        }
+    }
+
     function render(data) {
+        latest = data;
         const alerts = $('mam-health-alerts');
         alerts.innerHTML = (data.alerts || []).map((alert) => `
             <div class="alert alert-${alert.tone === 'danger' ? 'danger' : 'warning'} small py-2 mb-2">
@@ -137,17 +178,36 @@
             <div class="accordion mb-3">
               <div class="accordion-item">
                 <h3 class="accordion-header">
-                  <button class="accordion-button ${unsatOpen ? '' : 'collapsed'} py-2 small" type="button" data-bs-toggle="collapse"
-                    data-bs-target="#mam-unsat-list" aria-expanded="${unsatOpen}" aria-controls="mam-unsat-list">
+                  <button class="accordion-button ${openLists.has('mam-unsat-list') ? '' : 'collapsed'} py-2 small" type="button" data-bs-toggle="collapse"
+                    data-bs-target="#mam-unsat-list" aria-expanded="${openLists.has('mam-unsat-list')}" aria-controls="mam-unsat-list">
                     List unsatisfied torrents
-                    <span class="badge rounded-pill ${risks.length ? 'text-bg-danger' : 'text-bg-secondary'} ms-2">${listed.length}</span>
+                    <span class="badge rounded-pill ${risks.length ? 'text-bg-danger' : 'text-bg-secondary'} ms-2 me-2">${listed.length}</span>
                   </button>
                 </h3>
-                <div id="mam-unsat-list" class="accordion-collapse collapse ${unsatOpen ? 'show' : ''}">
+                <div id="mam-unsat-list" class="accordion-collapse collapse ${openLists.has('mam-unsat-list') ? 'show' : ''}">
                   <ul class="list-group list-group-flush small mam-unsat-list">${listed.map(unsatLine).join('')}</ul>
                 </div>
               </div>
             </div>` : listed === null && unsat.count ? '<div class="small text-body-secondary mb-3">The list of unsatisfied torrents isn\'t available right now.</div>' : '';
+
+        const deleted = data.deleted_torrents || [];
+        const deletedHtml = deleted.length ? `
+            <div class="accordion mb-3">
+              <div class="accordion-item">
+                <h3 class="accordion-header">
+                  <button class="accordion-button ${openLists.has('mam-deleted-list') ? '' : 'collapsed'} py-2 small" type="button" data-bs-toggle="collapse"
+                    data-bs-target="#mam-deleted-list" aria-expanded="${openLists.has('mam-deleted-list')}" aria-controls="mam-deleted-list">
+                    Deleted from MyAnonaMouse
+                    <span class="badge rounded-pill text-bg-danger ms-2 me-2">${deleted.length}</span>
+                  </button>
+                </h3>
+                <div id="mam-deleted-list" class="accordion-collapse collapse ${openLists.has('mam-deleted-list') ? 'show' : ''}">
+                  <div class="small text-body-secondary px-3 pt-2">Still in your torrent client. MyAnonaMouse asks you to remove or stop them,
+                    then <a href="${escapeHtml(data.recently_deleted_url)}" target="_blank" rel="noopener">acknowledge them on its Recently Deleted page</a>.</div>
+                  <ul class="list-group list-group-flush small mam-unsat-list">${deleted.map(deletedLine).join('')}</ul>
+                </div>
+              </div>
+            </div>` : '';
 
         const shown = (data.groups || []).filter((group) => group.count || ['sSat', 'inactUnsat', 'leeching'].includes(group.key));
         const tiles = shown.map((group) => {
@@ -162,7 +222,9 @@
 
         const facts = [];
         if (data.connectable) facts.push(`Connectable: <strong>${escapeHtml(data.connectable)}</strong>`);
-        if (data.recently_deleted) facts.push(`${data.recently_deleted} recently deleted`);
+        if (data.recently_deleted) {
+            facts.push(`<a href="${escapeHtml(data.recently_deleted_url)}" target="_blank" rel="noopener">${data.recently_deleted} recently deleted</a>`);
+        }
         if (data.reseed_requests) facts.push(`${data.reseed_requests} reseed request${data.reseed_requests === 1 ? '' : 's'}`);
         if (data.duplicates) facts.push(`${data.duplicates} duplicate peer entr${data.duplicates === 1 ? 'y' : 'ies'}`);
 
@@ -177,7 +239,7 @@
         const trackerMessages = (data.tracker_messages || []).map((entry) => `
             <li class="list-group-item bonus-debit">
               <div class="fw-semibold">“${escapeHtml(entry.message)}”</div>
-              <div class="text-body-secondary">${entry.count} recent download${entry.count === 1 ? '' : 's'}${entry.titles?.length ? ` · ${entry.titles.map(escapeHtml).join(', ')}` : ''}</div>
+              <div class="text-body-secondary">${entry.count} torrent${entry.count === 1 ? '' : 's'}${entry.titles?.length ? ` · ${entry.titles.map(escapeHtml).join(', ')}` : ''}</div>
             </li>`).join('');
 
         const bonus = data.bonus || [];
@@ -190,7 +252,7 @@
             </details>` : '<div class="small text-body-secondary">No wedges or gifts yet.</div>';
 
         $('mam-health-body').classList.remove('text-body-secondary');
-        $('mam-health-body').innerHTML = `${unsatHtml}${unsatListHtml}
+        $('mam-health-body').innerHTML = `${deletedHtml}${unsatHtml}${unsatListHtml}
             <div class="row g-2 mb-2">${tiles}</div>
             ${facts.length ? `<div class="small text-body-secondary mb-2">${facts.join(' · ')}</div>` : ''}
             ${clients ? `<div class="small fw-semibold mt-2">Clients MyAnonaMouse sees</div><ul class="list-group list-group-flush small">${clients}</ul>` : ''}
@@ -244,9 +306,14 @@
         load();  // now, so the accordion button can warn while it's closed
         setInterval(() => { if (!document.hidden) load(); }, 30 * 60 * 1000);
         $('mam-health-refresh').addEventListener('click', () => load(true));
-        $('mam-health').addEventListener('shown.bs.collapse', (event) => { if (event.target.id === 'mam-unsat-list') unsatOpen = true; });
-        $('mam-health').addEventListener('hidden.bs.collapse', (event) => { if (event.target.id === 'mam-unsat-list') unsatOpen = false; });
+        $('mam-health').addEventListener('shown.bs.collapse', (event) => openLists.add(event.target.id));
+        $('mam-health').addEventListener('hidden.bs.collapse', (event) => openLists.delete(event.target.id));
         $('mam-health').addEventListener('click', async (event) => {
+            const remove = event.target.closest('[data-remove-deleted]');
+            if (remove) {
+                await removeDeleted(remove);
+                return;
+            }
             const dismiss = event.target.closest('[data-dismiss-risk]');
             if (dismiss) {
                 dismiss.disabled = true;

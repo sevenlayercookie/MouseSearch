@@ -201,43 +201,101 @@ def unsatisfied_checked_at() -> str | None:
 
 
 # --------------------------------------------------------------------------- tracker messages
-# What MyAnonaMouse's tracker told the torrent client ("Unauthorized Client" after a client
-# update, an unregistered torrent...), from MouseSearch's most recent downloads.
-TRACKER_SAMPLE = 20
+# What MyAnonaMouse's tracker told the torrent client, for every torrent in it. A torrent the
+# tracker no longer knows ("torrent not registered with this tracker") was deleted from MAM:
+# MAM asks for those to be stopped or removed, so they're listed apart, ready to remove.
 _tracker_state: dict = {"checked_at": None, "messages": []}
+_deleted_state: dict = {"checked_at": None, "items": []}
+_UNREGISTERED_WORDS = ("not registered", "unregistered", "torrent not found", "has been deleted", "torrent deleted")
 
 
-async def check_trackers(get_messages: Callable[[list[str]], Awaitable[dict | None]]) -> list[dict] | None:
-    """Ask the client for tracker problems on recent downloads; ``None`` if it couldn't say."""
-    recent = store.recent_download_hashes(TRACKER_SAMPLE)
-    if not recent:
-        _tracker_state.update(checked_at=store.utc_now_iso(), messages=[])
-        return []
+def is_unregistered(message: str) -> bool:
+    message = str(message or "").lower()
+    return any(words in message for words in _UNREGISTERED_WORDS)
+
+
+async def check_trackers(list_torrents: Callable[[], Awaitable[list]],
+                         get_messages: Callable[[list[str]], Awaitable[dict | None]]) -> list[dict] | None:
+    """Ask the client what the tracker said about each of its torrents; ``None`` if it couldn't say.
+
+    ``list_torrents`` is the client's ``get_torrents_with_metadata`` and ``get_messages`` its
+    ``get_tracker_messages``. Returns the grouped messages that aren't deletions.
+    """
     try:
-        found = await get_messages([item["torrent_hash"] for item in recent])
+        torrents = await list_torrents()
     except Exception as exc:
-        log.warning(f"[SEEDING] Couldn't read tracker messages: {exc}")
+        log.warning(f"[SEEDING] Couldn't list the torrent client's torrents: {exc}")
         return None
-    if found is None:
+    if not isinstance(torrents, list):
         return None
-    titles = {item["torrent_hash"]: item.get("title") or item.get("torrent_id") or "" for item in recent}
+    by_hash = {str(t.get("hash") or "").lower(): t for t in torrents if isinstance(t, dict) and t.get("hash")}
+    found: dict | None = {}
+    if by_hash:
+        try:
+            found = await get_messages(list(by_hash))
+        except Exception as exc:
+            log.warning(f"[SEEDING] Couldn't read tracker messages: {exc}")
+            return None
+        if found is None:
+            return None
+    found = {str(h).lower(): m for h, m in (found or {}).items()}
+    ours = store.downloads_for_hashes(list(found))
     grouped: dict[str, dict] = {}
+    deleted = []
     for hash_val, message in found.items():
+        torrent = by_hash.get(hash_val) or {}
+        mine = ours.get(hash_val) or {}
+        name = mine.get("title") or torrent.get("name") or hash_val
+        if is_unregistered(message):
+            deleted.append({
+                "hash": hash_val,
+                "name": str(torrent.get("name") or ""),
+                "title": mine.get("title") or "",
+                "torrent_id": mine.get("torrent_id") or "",
+                "username": mine.get("username") or "",
+                "message": message,
+                "save_path": str(torrent.get("save_path") or ""),
+                "content_path": content_path(torrent),
+                "category": str(torrent.get("category") or ""),
+            })
+            continue
         entry = grouped.setdefault(message, {"message": message, "count": 0, "titles": []})
         entry["count"] += 1
-        if len(entry["titles"]) < 3 and titles.get(hash_val):
-            entry["titles"].append(titles[hash_val])
+        if len(entry["titles"]) < 3:
+            entry["titles"].append(name)
     messages = sorted(grouped.values(), key=lambda entry: -entry["count"])
-    _tracker_state.update(checked_at=store.utc_now_iso(), messages=messages)
+    now = store.utc_now_iso()
+    _tracker_state.update(checked_at=now, messages=messages)
+    _deleted_state.update(checked_at=now, items=sorted(deleted, key=lambda item: (item["title"] or item["name"]).lower()))
     return messages
+
+
+def content_path(torrent: dict) -> str:
+    """Where a torrent's own files are: its name inside the client's download folder (not the folder itself)."""
+    folder = str(torrent.get("save_path") or "").rstrip("/\\")
+    name = str(torrent.get("name") or "").strip()
+    if not folder or not name or folder.endswith(("/" + name, "\\" + name)):
+        return folder
+    return f"{folder}/{name}"
 
 
 def tracker_messages() -> list[dict]:
     return list(_tracker_state["messages"])
 
 
+def deleted_torrents() -> list[dict]:
+    """Torrents still in the client that MyAnonaMouse deleted, from the last check."""
+    return list(_deleted_state["items"])
+
+
+def forget_deleted(hash_val: str) -> None:
+    """Drop one from the list once it's been removed from the client."""
+    hash_val = str(hash_val or "").lower()
+    _deleted_state["items"] = [item for item in _deleted_state["items"] if item["hash"] != hash_val]
+
+
 def local_alerts() -> list[dict]:
-    """Account-health alerts: unsatisfied torrents that aren't seeding or downloading, and tracker problems."""
+    """Account-health alerts: unsatisfied torrents not seeding or downloading, deleted torrents, tracker problems."""
     alerts = []
     found = risks()
     stopped = [item for item in found if item["risk"] == "not_seeding"]
@@ -254,12 +312,20 @@ def local_alerts() -> list[dict]:
             "text": (f"{len(stalled)} unfinished download{'s aren' if len(stalled) != 1 else ' isn'}'t downloading "
                      f"and {'are' if len(stalled) != 1 else 'is'} holding {'unsatisfied slots' if len(stalled) != 1 else 'an unsatisfied slot'}."),
         })
+    deleted = deleted_torrents()
+    if deleted:
+        count = len(deleted)
+        alerts.append({
+            "key": "deleted_torrents", "tone": "warning",
+            "text": (f"{count} torrent{'s were' if count != 1 else ' was'} deleted from MyAnonaMouse but "
+                     f"{'are' if count != 1 else 'is'} still in your torrent client."),
+        })
     for entry in tracker_messages():
         count = entry["count"]
         alerts.append({
             "key": f"tracker:{entry['message'].strip().lower()[:120]}", "tone": "warning",
-            "text": (f"The tracker told your torrent client \u201c{entry['message']}\u201d for {count} recent "
-                     f"download{'s' if count != 1 else ''}" + (f" ({', '.join(entry['titles'])})" if entry["titles"] else "")
+            "text": (f"The tracker told your torrent client \u201c{entry['message']}\u201d for {count} "
+                     f"torrent{'s' if count != 1 else ''}" + (f" ({', '.join(entry['titles'])})" if entry["titles"] else "")
                      + "."),
         })
     return alerts

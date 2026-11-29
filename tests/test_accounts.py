@@ -185,6 +185,7 @@ class AppAuthTestCase(unittest.IsolatedAsyncioTestCase):
             p.start()
         seeding._unsat_state.update(checked_at=None, rows=None)
         seeding._client_state.update(checked_at=None, states={})
+        seeding._deleted_state.update(checked_at=None, items=[])
         self.admin = store.create_user("admin", password=PASSWORD, role="admin", download_policy="unrestricted")
         self.client = self.app.test_client()
 
@@ -1329,6 +1330,14 @@ class HealthNotificationTests(AppAuthTestCase):
         self.assertEqual(self.mam_fetch.await_count, 2)
         self.assertIn("2.0", self.notify.await_args.kwargs["message"])
 
+    async def test_deleted_torrents_are_announced(self):
+        await app_module.account_health_watch_job()
+        seeding._deleted_state["items"] = [{"hash": "c" * 40, "name": "Mistborn", "title": "Mistborn Series",
+                                            "message": "torrent not registered with this tracker"}]
+        self.assertEqual(await app_module.account_health_watch_job(), 1)
+        self.assertIn("'Mistborn Series' was deleted from MyAnonaMouse but is still in your torrent client",
+                      self.notify.await_args.kwargs["message"])
+
     def test_only_administrators_can_choose_it(self):
         self.assertNotIn("account_health", notifications.normalize(
             {"service": "ntfy", "url": "https://ntfy.example/x", "events": ["account_health"]})["events"])
@@ -1340,45 +1349,121 @@ class TrackerMessageTests(AppAuthTestCase):
     async def asyncSetUp(self):
         await super().asyncSetUp()
         seeding._tracker_state.update(checked_at=None, messages=[])
+        seeding._deleted_state.update(checked_at=None, items=[])
 
     async def asyncTearDown(self):
         seeding._tracker_state.update(checked_at=None, messages=[])
+        seeding._deleted_state.update(checked_at=None, items=[])
         await super().asyncTearDown()
 
-    async def test_messages_are_grouped_and_raise_an_alert(self):
-        for tid, char in (("1", "a"), ("2", "b"), ("3", "c")):
-            store.record_download(username="admin", torrent_id=tid, torrent_hash=char * 40, title=f"Book {tid}")
+    @staticmethod
+    def client_with(messages, names=None):
+        torrents = [{"hash": h, "name": (names or {}).get(h, f"folder-{h[0]}"), "save_path": f"/data/{h[0]}", "category": "audiobooks"}
+                    for h in ["a" * 40, "b" * 40, "c" * 40, "d" * 40, "e" * 40]]
         asked = []
+
+        async def list_torrents():
+            return torrents
 
         async def get_messages(hashes):
             asked.extend(hashes)
-            return {"a" * 40: "Unauthorized Client", "b" * 40: "Unauthorized Client", "c" * 40: "Unregistered torrent"}
-        messages = await seeding.check_trackers(get_messages)
-        self.assertEqual(sorted(asked), ["a" * 40, "b" * 40, "c" * 40])
-        self.assertEqual([(m["message"], m["count"]) for m in messages],
-                         [("Unauthorized Client", 2), ("Unregistered torrent", 1)])
+            return messages
+        return list_torrents, get_messages, asked
+
+    async def test_every_torrent_is_asked_and_deletions_are_listed_apart(self):
+        store.record_download(username="kid", torrent_id="62400", torrent_hash="c" * 40, title="Harry Potter series")
+        list_torrents, get_messages, asked = self.client_with({
+            "a" * 40: "Unauthorized Client", "b" * 40: "Unauthorized Client",
+            "c" * 40: "torrent not registered with this tracker", "d" * 40: "Unregistered torrent"})
+        messages = await seeding.check_trackers(list_torrents, get_messages)
+        self.assertEqual(len(asked), 5)  # every torrent in the client, not only MouseSearch's
+        self.assertEqual([(m["message"], m["count"]) for m in messages], [("Unauthorized Client", 2)])
+        deleted = {item["hash"][0]: item for item in seeding.deleted_torrents()}
+        self.assertEqual(set(deleted), {"c", "d"})
+        self.assertEqual((deleted["c"]["title"], deleted["c"]["username"], deleted["c"]["torrent_id"]),
+                         ("Harry Potter series", "kid", "62400"))
+        self.assertEqual((deleted["d"]["name"], deleted["d"]["content_path"]), ("folder-d", "/data/d/folder-d"))
+        self.assertEqual(seeding.content_path({"save_path": "/data/x/Book/", "name": "Book"}), "/data/x/Book")
         data = app_module.with_seeding_risks({"alerts": []})
-        self.assertEqual(len(data["tracker_messages"]), 2)
-        self.assertIn("\u201cUnauthorized Client\u201d for 2 recent downloads", data["alerts"][0]["text"])
+        texts = " | ".join(alert["text"] for alert in data["alerts"])
+        self.assertIn("2 torrents were deleted from MyAnonaMouse", texts)
+        self.assertIn("\u201cUnauthorized Client\u201d for 2 torrents", texts)
+        self.assertTrue(data["recently_deleted_url"].endswith("/tor/recentlyDeleted.php"))
         # A client that can't say leaves the last answer alone.
         async def unknown(hashes):
             return None
-        self.assertIsNone(await seeding.check_trackers(unknown))
-        self.assertEqual(len(seeding.tracker_messages()), 2)
+        self.assertIsNone(await seeding.check_trackers(list_torrents, unknown))
+        self.assertEqual(len(seeding.deleted_torrents()), 2)
+
+    async def test_only_listed_deleted_torrents_can_be_removed(self):
+        list_torrents, get_messages, _ = self.client_with({"c" * 40: "torrent not registered with this tracker"})
+        await seeding.check_trackers(list_torrents, get_messages)
+        fake = MagicMock()
+        fake.login = AsyncMock(return_value=True)
+        fake.remove_torrent = AsyncMock(return_value={"ok": True})
+        admin = await self.sign_in("admin", self.app.test_client())
+        with patch.object(app_module, "torrent_client", fake):
+            # Not on the list: nothing is removed.
+            response = await admin.post(f"/api/deleted-torrents/{'a' * 40}/remove", json={}, headers=SAME_ORIGIN)
+            self.assertEqual(response.status_code, 404)
+            fake.remove_torrent.assert_not_awaited()
+            self.add_user("kid")
+            kid = await self.sign_in("kid", self.app.test_client())
+            response = await kid.post(f"/api/deleted-torrents/{'c' * 40}/remove", json={}, headers=SAME_ORIGIN)
+            self.assertEqual(response.status_code, 403)
+            response = await admin.post(f"/api/deleted-torrents/{'C' * 40}/remove", json={"delete_files": True},
+                                        headers=SAME_ORIGIN)
+            self.assertEqual(response.status_code, 200, await response.get_data(as_text=True))
+        fake.remove_torrent.assert_awaited_once_with("c" * 40, delete_files=True)
+        self.assertEqual(seeding.deleted_torrents(), [])
+
+    async def test_a_failed_removal_keeps_it_listed(self):
+        list_torrents, get_messages, _ = self.client_with({"c" * 40: "torrent not registered with this tracker"})
+        await seeding.check_trackers(list_torrents, get_messages)
+        fake = MagicMock()
+        fake.login = AsyncMock(return_value=True)
+        fake.remove_torrent = AsyncMock(return_value={"error": "rTorrent can't delete the files for MouseSearch."})
+        admin = await self.sign_in("admin", self.app.test_client())
+        with patch.object(app_module, "torrent_client", fake):
+            response = await admin.post(f"/api/deleted-torrents/{'c' * 40}/remove", json={"delete_files": True},
+                                        headers=SAME_ORIGIN)
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(len(seeding.deleted_torrents()), 1)
 
     def test_clients_report_tracker_problems(self):
         from clients.deluge import DelugeClient
         self.assertEqual(DelugeClient._tracker_error("Error: unregistered torrent"), "unregistered torrent")
         self.assertEqual(DelugeClient._tracker_error("Announce OK"), "")
+        from clients.transmission import TransmissionClient
+        client = TransmissionClient.__new__(TransmissionClient)
+        self.assertTrue(client._uses_mam_tracker({"trackerStats": [{"announce": "https://t.myanonamouse.net/tracker.php/x/announce"}]}))
+        self.assertFalse(client._uses_mam_tracker({"trackerStats": [{"announce": "https://tracker.example/announce"}]}))
 
-    async def test_qbittorrent_reads_not_working_trackers(self):
+    async def test_other_trackers_messages_are_left_out(self):
+        from clients.qbittorrent import QBittorrentClient
+        client = QBittorrentClient.__new__(QBittorrentClient)
+
+        async def batch(hashes):
+            return {"torrents": {"a" * 40: {"tracker_error": "Unregistered torrent", "mam_tracker": True},
+                                 "b" * 40: {"tracker_error": "Unregistered torrent", "mam_tracker": False},
+                                 "c" * 40: {"tracker_error": "Unregistered torrent"}}}
+        client.get_torrent_info_batch = batch
+        from clients.base import TorrentClient
+        self.assertEqual(set(await TorrentClient.get_tracker_messages(client, ["a" * 40, "b" * 40, "c" * 40])),
+                         {"a" * 40, "c" * 40})
+
+    async def test_qbittorrent_reads_mams_tracker_problems(self):
         from clients.qbittorrent import QBittorrentClient
         client = QBittorrentClient.__new__(QBittorrentClient)
         client._client = MagicMock()
+        mam = "https://t.myanonamouse.net/tracker.php/x/announce"
         trackers = {
             "a" * 40: [{"url": "** [DHT] **", "status": 4, "msg": ""},
-                       {"url": "https://t.myanonamouse.net/tracker.php/x/announce", "status": 4, "msg": "Unauthorized Client"}],
-            "b" * 40: [{"url": "https://t.myanonamouse.net/tracker.php/x/announce", "status": 2, "msg": "This torrent is ok"}],
+                       {"url": mam, "status": 4, "msg": "Unauthorized Client"}],
+            "b" * 40: [{"url": mam, "status": 2, "msg": "This torrent is ok"}],
+            # qBittorrent 5 reports a deleted torrent as status 5, "tracker error".
+            "d" * 40: [{"url": mam, "status": 5, "msg": "torrent not registered with this tracker"}],
+            "e" * 40: [{"url": "https://tracker.example/announce", "status": 5, "msg": "Unregistered torrent"}],
         }
 
         async def call(method, torrent_hash=None):
@@ -1386,8 +1471,34 @@ class TrackerMessageTests(AppAuthTestCase):
                 raise RuntimeError("Not found")
             return trackers[torrent_hash]
         client._call = call
-        self.assertEqual(await client.get_tracker_messages(["a" * 40, "b" * 40, "c" * 40]), {"a" * 40: "Unauthorized Client"})
+        self.assertEqual(await client.get_tracker_messages(["a" * 40, "b" * 40, "c" * 40, "d" * 40, "e" * 40]),
+                         {"a" * 40: "Unauthorized Client", "d" * 40: "torrent not registered with this tracker"})
         self.assertIsNone(await client.get_tracker_messages(["c" * 40]))
+
+    async def test_each_client_removes_torrents(self):
+        from clients.qbittorrent import QBittorrentClient
+        from clients.transmission import TransmissionClient
+        from clients.deluge import DelugeClient
+        from clients.rtorrent import RTorrentClient
+        qb = QBittorrentClient.__new__(QBittorrentClient)
+        qb._client = MagicMock()
+        qb._call = AsyncMock(return_value=None)
+        self.assertEqual(await qb.remove_torrent("a" * 40, delete_files=True), {"ok": True})
+        self.assertEqual(qb._call.await_args.kwargs, {"delete_files": True, "torrent_hashes": "a" * 40})
+        tr = TransmissionClient.__new__(TransmissionClient)
+        tr._rpc_request = AsyncMock(return_value={})
+        await tr.remove_torrent("a" * 40)
+        tr._rpc_request.assert_awaited_once_with("torrent-remove", {"ids": ["a" * 40], "delete-local-data": False})
+        de = DelugeClient.__new__(DelugeClient)
+        de._request = AsyncMock(return_value=True)
+        await de.remove_torrent("a" * 40, delete_files=True)
+        de._request.assert_awaited_once_with("core.remove_torrent", ["a" * 40, True])
+        rt = RTorrentClient.__new__(RTorrentClient)
+        rt._request = AsyncMock(return_value=0)
+        self.assertIn("error", await rt.remove_torrent("a" * 40, delete_files=True))
+        rt._request.assert_not_awaited()  # never half-done
+        self.assertEqual(await rt.remove_torrent("a" * 40), {"ok": True})
+        rt._request.assert_awaited_once_with("d.erase", ["A" * 40])
 
 
 class MamDownloadBudgetTests(unittest.TestCase):

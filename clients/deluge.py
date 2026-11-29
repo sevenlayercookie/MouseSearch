@@ -341,7 +341,7 @@ class DelugeClient(TorrentClient):
 
     async def get_torrent_info_batch(self, hash_list: list) -> dict:
         keys = ["hash", "name", "save_path", "total_size", "progress", "eta", "state", "label", "comment",
-                "tracker_status"]
+                "tracker_status", "tracker_host"]
         try:
             query_filter = {"hash": hash_list}
             data = await self._request("core.get_torrents_status", [query_filter, keys])
@@ -360,10 +360,18 @@ class DelugeClient(TorrentClient):
                     'state': self._map_state(info.get('state')),
                     'category': info.get('label', ''),
                     'tracker_error': self._tracker_error(info.get('tracker_status')),
+                    'mam_tracker': 'myanonamouse' in str(info.get('tracker_host') or '').lower(),
                 }, hash_val=h)
             return {'torrents': self.normalize_torrent_info_map(result)}
         except Exception as e:
             return {'error': str(e)}
+
+    async def remove_torrent(self, hash_val: str, delete_files: bool = False) -> dict:
+        try:
+            await self._request("core.remove_torrent", [hash_val, bool(delete_files)])
+            return {"ok": True}
+        except Exception as exc:
+            return {"error": f"Deluge couldn't remove it: {exc}"}
 
     @staticmethod
     def _tracker_error(status) -> str:
