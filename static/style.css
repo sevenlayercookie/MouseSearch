@@ -1785,3 +1785,13 @@ input:disabled, select:disabled {
 /* Covers of books asked for before they were on MyAnonaMouse */
 .wish-cover { width: 2.5rem; height: 3.6rem; object-fit: cover; flex-shrink: 0; display: inline-block; }
 .min-w-0 { min-width: 0; }
+
+/* Account health: wedges and gifts, a faint tint and an edge mark for what came in or went out */
+.mam-health-bonus .bonus-credit {
+  background-color: rgba(var(--bs-success-rgb), .06);
+  box-shadow: inset 3px 0 0 rgba(var(--bs-success-rgb), .55);
+}
+.mam-health-bonus .bonus-debit {
+  background-color: rgba(var(--bs-danger-rgb), .05);
+  box-shadow: inset 3px 0 0 rgba(var(--bs-danger-rgb), .45);
+}

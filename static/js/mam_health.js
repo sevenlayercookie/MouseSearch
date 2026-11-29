@@ -73,7 +73,7 @@
         const direction = bonusDirection(item);
         const via = item.via_mousesearch
             ? `<span class="badge text-bg-primary-subtle text-primary-emphasis ms-1">via MouseSearch${item.for_user ? ` · ${escapeHtml(item.for_user)}` : ''}</span>` : '';
-        const tint = direction > 0 ? ' list-group-item-success' : direction < 0 ? ' list-group-item-danger' : '';
+        const tint = direction > 0 ? ' bonus-credit' : direction < 0 ? ' bonus-debit' : '';
         return `<li class="list-group-item d-flex justify-content-between gap-2${tint}">
             <span class="min-w-0"><span class="fw-semibold">${escapeHtml(label)}</span>${detail ? ` · ${detail}` : ''}${via}</span>
             <span class="text-body-secondary text-nowrap">${escapeHtml(when(item.at))}</span></li>`;
