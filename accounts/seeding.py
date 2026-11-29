@@ -120,3 +120,60 @@ def risks() -> list[dict]:
             "checked_at": item.get("client_checked_at"),
         })
     return found
+
+
+# --------------------------------------------------------------------------- tracker messages
+# What MyAnonaMouse's tracker told the torrent client ("Unauthorized Client" after a client
+# update, an unregistered torrent...), from MouseSearch's most recent downloads.
+TRACKER_SAMPLE = 20
+_tracker_state: dict = {"checked_at": None, "messages": []}
+
+
+async def check_trackers(get_messages: Callable[[list[str]], Awaitable[dict | None]]) -> list[dict] | None:
+    """Ask the client for tracker problems on recent downloads; ``None`` if it couldn't say."""
+    recent = store.recent_download_hashes(TRACKER_SAMPLE)
+    if not recent:
+        _tracker_state.update(checked_at=store.utc_now_iso(), messages=[])
+        return []
+    try:
+        found = await get_messages([item["torrent_hash"] for item in recent])
+    except Exception as exc:
+        log.warning(f"[SEEDING] Couldn't read tracker messages: {exc}")
+        return None
+    if found is None:
+        return None
+    titles = {item["torrent_hash"]: item.get("title") or item.get("torrent_id") or "" for item in recent}
+    grouped: dict[str, dict] = {}
+    for hash_val, message in found.items():
+        entry = grouped.setdefault(message, {"message": message, "count": 0, "titles": []})
+        entry["count"] += 1
+        if len(entry["titles"]) < 3 and titles.get(hash_val):
+            entry["titles"].append(titles[hash_val])
+    messages = sorted(grouped.values(), key=lambda entry: -entry["count"])
+    _tracker_state.update(checked_at=store.utc_now_iso(), messages=messages)
+    return messages
+
+
+def tracker_messages() -> list[dict]:
+    return list(_tracker_state["messages"])
+
+
+def local_alerts() -> list[dict]:
+    """Account-health alerts from the torrent client: downloads stopped early, and tracker problems."""
+    alerts = []
+    found = risks()
+    if found:
+        alerts.append({
+            "key": "seeding_risks", "tone": "danger",
+            "text": (f"{len(found)} download{'s' if len(found) != 1 else ''} from MouseSearch stopped seeding before "
+                     "72 hours. Start seeding again before MyAnonaMouse counts them as hit & runs."),
+        })
+    for entry in tracker_messages():
+        count = entry["count"]
+        alerts.append({
+            "key": f"tracker:{entry['message'].strip().lower()[:120]}", "tone": "warning",
+            "text": (f"The tracker told your torrent client \u201c{entry['message']}\u201d for {count} recent "
+                     f"download{'s' if count != 1 else ''}" + (f" ({', '.join(entry['titles'])})" if entry["titles"] else "")
+                     + "."),
+        })
+    return alerts

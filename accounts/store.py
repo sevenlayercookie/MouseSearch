@@ -1444,6 +1444,15 @@ def downloads_to_watch(since: datetime) -> list[dict]:
     return items
 
 
+def recent_download_hashes(limit: int = 20) -> list[dict]:
+    """The newest downloads with a known hash, one per torrent: ``{"torrent_hash", "torrent_id", "title"}``."""
+    with _lock:
+        rows = _get_conn().execute(
+            "SELECT torrent_hash, torrent_id, title, MAX(id) AS id FROM downloads WHERE torrent_hash IS NOT NULL "
+            "GROUP BY torrent_hash ORDER BY id DESC LIMIT ?", (int(limit),)).fetchall()
+    return [{"torrent_hash": row["torrent_hash"], "torrent_id": row["torrent_id"], "title": row["title"]} for row in rows]
+
+
 def dismiss_seeding_warning(download_id) -> bool:
     """Stop warning about a download's seeding (every row for its torrent)."""
     with _lock:

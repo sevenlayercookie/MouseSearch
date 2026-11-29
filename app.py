@@ -5547,17 +5547,9 @@ async def dismiss_seeding_risk(download_id: int):
 
 
 def with_seeding_risks(data: dict) -> dict:
-    """The health summary plus MouseSearch's own downloads that stopped before 72 hours of seeding."""
-    risks = account_seeding.risks()
-    data = {**data, "seeding_risks": risks}
-    if risks:
-        data["alerts"] = [*data.get("alerts", []), {
-            "key": "seeding_risks",
-            "tone": "danger",
-            "text": (f"{len(risks)} download{'s' if len(risks) != 1 else ''} from MouseSearch stopped seeding before "
-                     "72 hours. Start seeding again before MyAnonaMouse counts them as hit & runs."),
-        }]
-    return data
+    """The health summary plus what the torrent client says: downloads stopped before 72 hours, tracker problems."""
+    return {**data, "seeding_risks": account_seeding.risks(), "tracker_messages": account_seeding.tracker_messages(),
+            "alerts": [*data.get("alerts", []), *account_seeding.local_alerts()]}
 
 
 async def mam_vip_active() -> bool:
@@ -5940,7 +5932,9 @@ async def check_seeding_job() -> list[dict] | None:
         return None
     try:
         await torrent_client.login()
-        return await account_seeding.check(torrent_client.get_torrent_info_batch, torrent_client_connected)
+        risks = await account_seeding.check(torrent_client.get_torrent_info_batch, torrent_client_connected)
+        await account_seeding.check_trackers(torrent_client.get_tracker_messages)
+        return risks
     except Exception as exc:
         app.logger.warning(f"[SEEDING] Check failed: {exc}")
         return None
@@ -5994,6 +5988,8 @@ async def account_health_watch_job() -> int:
     if risks is None:
         risks = account_seeding.risks()
     current = seeding_risk_alerts(risks)
+    current.update({alert["key"]: alert["text"] for alert in account_seeding.local_alerts()
+                    if alert["key"].startswith("tracker:")})
     mam_alerts = state.get("mam") or {}
     last_mam = account_store.parse_iso(state.get("mam_checked_at"))
     if last_mam is None or account_store.utc_now() - last_mam >= HEALTH_MAM_CHECK_EVERY:

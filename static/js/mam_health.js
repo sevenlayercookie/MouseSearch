@@ -140,6 +140,12 @@
                 ${client.connectable === 'yes' ? '<span class="text-success">connectable</span>' : `<span class="text-danger">${escapeHtml(client.connectable || 'unknown')}</span>`}</span>
             </li>`).join('');
 
+        const trackerMessages = (data.tracker_messages || []).map((entry) => `
+            <li class="list-group-item bonus-debit">
+              <div class="fw-semibold">“${escapeHtml(entry.message)}”</div>
+              <div class="text-body-secondary">${entry.count} recent download${entry.count === 1 ? '' : 's'}${entry.titles?.length ? ` · ${entry.titles.map(escapeHtml).join(', ')}` : ''}</div>
+            </li>`).join('');
+
         const bonus = data.bonus || [];
         const wedgesUsed = bonus.filter((item) => item.type === 'wedgePF' || item.type === 'wedgeGFL');
         const bonusHtml = !data.bonus_available ? '<div class="small text-body-secondary">Wedge and gift history isn\'t available right now.</div>'
@@ -154,6 +160,7 @@
             <div class="row g-2 mb-2">${tiles}</div>
             ${facts.length ? `<div class="small text-body-secondary mb-2">${facts.join(' · ')}</div>` : ''}
             ${clients ? `<div class="small fw-semibold mt-2">Clients MyAnonaMouse sees</div><ul class="list-group list-group-flush small">${clients}</ul>` : ''}
+            ${trackerMessages ? `<div class="small fw-semibold mt-2">Tracker messages in your torrent client</div><ul class="list-group small mb-2">${trackerMessages}</ul>` : ''}
             ${bonusHtml}`;
         $('mam-health-updated').textContent = data.summary_at ? `Updated ${ago(data.summary_at)}` : '';
         setHeaderIcon(data.alerts || []);

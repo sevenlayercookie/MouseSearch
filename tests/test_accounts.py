@@ -1258,6 +1258,7 @@ class DownloadShareTests(AppAuthTestCase):
 class HealthNotificationTests(AppAuthTestCase):
     async def asyncSetUp(self):
         await super().asyncSetUp()
+        seeding._tracker_state.update(checked_at=None, messages=[])
         self.risks = []
         self.mam = {"alerts": [{"key": "group:inactUnsat", "tone": "danger", "text": "Not seeding, not yet satisfied: 2."}]}
         self.notify = AsyncMock(return_value=1)
@@ -1314,6 +1315,60 @@ class HealthNotificationTests(AppAuthTestCase):
             {"service": "ntfy", "url": "https://ntfy.example/x", "events": ["account_health"]})["events"])
         self.assertIn("account_health", notifications.normalize(
             {"service": "ntfy", "url": "https://ntfy.example/x", "events": ["account_health"]}, admin=True)["events"])
+
+
+class TrackerMessageTests(AppAuthTestCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        seeding._tracker_state.update(checked_at=None, messages=[])
+
+    async def asyncTearDown(self):
+        seeding._tracker_state.update(checked_at=None, messages=[])
+        await super().asyncTearDown()
+
+    async def test_messages_are_grouped_and_raise_an_alert(self):
+        for tid, char in (("1", "a"), ("2", "b"), ("3", "c")):
+            store.record_download(username="admin", torrent_id=tid, torrent_hash=char * 40, title=f"Book {tid}")
+        asked = []
+
+        async def get_messages(hashes):
+            asked.extend(hashes)
+            return {"a" * 40: "Unauthorized Client", "b" * 40: "Unauthorized Client", "c" * 40: "Unregistered torrent"}
+        messages = await seeding.check_trackers(get_messages)
+        self.assertEqual(sorted(asked), ["a" * 40, "b" * 40, "c" * 40])
+        self.assertEqual([(m["message"], m["count"]) for m in messages],
+                         [("Unauthorized Client", 2), ("Unregistered torrent", 1)])
+        data = app_module.with_seeding_risks({"alerts": []})
+        self.assertEqual(len(data["tracker_messages"]), 2)
+        self.assertIn("\u201cUnauthorized Client\u201d for 2 recent downloads", data["alerts"][0]["text"])
+        # A client that can't say leaves the last answer alone.
+        async def unknown(hashes):
+            return None
+        self.assertIsNone(await seeding.check_trackers(unknown))
+        self.assertEqual(len(seeding.tracker_messages()), 2)
+
+    def test_clients_report_tracker_problems(self):
+        from clients.deluge import DelugeClient
+        self.assertEqual(DelugeClient._tracker_error("Error: unregistered torrent"), "unregistered torrent")
+        self.assertEqual(DelugeClient._tracker_error("Announce OK"), "")
+
+    async def test_qbittorrent_reads_not_working_trackers(self):
+        from clients.qbittorrent import QBittorrentClient
+        client = QBittorrentClient.__new__(QBittorrentClient)
+        client._client = MagicMock()
+        trackers = {
+            "a" * 40: [{"url": "** [DHT] **", "status": 4, "msg": ""},
+                       {"url": "https://t.myanonamouse.net/tracker.php/x/announce", "status": 4, "msg": "Unauthorized Client"}],
+            "b" * 40: [{"url": "https://t.myanonamouse.net/tracker.php/x/announce", "status": 2, "msg": "This torrent is ok"}],
+        }
+
+        async def call(method, torrent_hash=None):
+            if torrent_hash not in trackers:
+                raise RuntimeError("Not found")
+            return trackers[torrent_hash]
+        client._call = call
+        self.assertEqual(await client.get_tracker_messages(["a" * 40, "b" * 40, "c" * 40]), {"a" * 40: "Unauthorized Client"})
+        self.assertIsNone(await client.get_tracker_messages(["c" * 40]))
 
 
 class SeedingTimeFromClientsTests(unittest.TestCase):

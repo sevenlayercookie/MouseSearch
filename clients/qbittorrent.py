@@ -347,6 +347,26 @@ class QBittorrentClient(TorrentClient):
         except APIError as exc:
             return {"error": f"Failed to fetch batch torrent info: {exc}"}
 
+    async def get_tracker_messages(self, hashes: list[str]) -> dict[str, str] | None:
+        """qBittorrent keeps tracker messages per tracker: one call per torrent."""
+        messages: dict[str, str] = {}
+        answered = False
+        for hash_val in hashes or []:
+            try:
+                trackers = await self._call(self._client.torrents_trackers, torrent_hash=hash_val)
+            except Exception:
+                continue  # gone from the client, or a hiccup: the seeding watch covers removals
+            answered = True
+            for tracker in self._coerce_mapping_list(trackers):
+                url = str(tracker.get("url") or "")
+                message = str(tracker.get("msg") or "").strip()
+                # Status 4 is "not working"; ** entries are DHT, PeX and LSD.
+                if url.startswith("**") or not message or int(tracker.get("status") or 0) != 4:
+                    continue
+                messages[str(hash_val).lower()] = message
+                break
+        return messages if answered or not hashes else None
+
     async def get_api_version(self) -> str:
         try:
             return await self._call(self._client.app_web_api_version)
