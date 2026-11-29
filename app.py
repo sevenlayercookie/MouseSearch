@@ -5380,6 +5380,15 @@ async def announce_book_request(event: str, item: dict) -> None:
         note=item.get("note") or None,
         **{"reported_by" if problem else "requested_by": item.get("username") or None},
     )
+    who = item.get("username") or "Someone"
+    book = item.get("title") or f"torrent {item.get('torrent_id')}"
+    await account_notifications.notify_admins(
+        "new_requests",
+        title="Problem reported" if problem else "New book request",
+        message=(f"{who} reported a problem with '{book}'." if problem else f"{who} requested '{book}'.")
+                + (f" Note: {item['note']}" if item.get("note") else ""),
+        data={"request_id": item.get("id"), "torrent_id": item.get("torrent_id"), "kind": item.get("kind")},
+    )
 
 
 MAM_MEDIA_TYPE_LABELS = {"13": "Audiobook", "14": "E-book", "15": "Musicology", "16": "Radio"}

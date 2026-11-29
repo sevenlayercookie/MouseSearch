@@ -21,7 +21,10 @@ EVENTS = {
     "requests": "Decisions on my requests and problem reports",
     "downloads": "My downloads finishing",
     "watches": "My watches finding books",
+    "new_requests": "New requests and problem reports waiting for me",
 }
+# Events only administrators can choose.
+ADMIN_EVENTS = {"new_requests"}
 TIMEOUT = 10.0
 
 
@@ -29,7 +32,7 @@ class NotificationError(ValueError):
     pass
 
 
-def normalize(data: dict, existing: dict | None = None) -> dict:
+def normalize(data: dict, existing: dict | None = None, *, admin: bool = False) -> dict:
     """Validated settings from the profile form. A blank token keeps the saved one."""
     existing = existing or {}
     service = str(data.get("service") or "").strip().lower()
@@ -50,7 +53,8 @@ def normalize(data: dict, existing: dict | None = None) -> dict:
         token = existing.get("token") or ""
     if service == "gotify" and not token:
         raise NotificationError("Gotify needs an application token.")
-    events = [event for event in (data.get("events") or []) if event in EVENTS]
+    events = [event for event in (data.get("events") or [])
+              if event in EVENTS and (admin or event not in ADMIN_EVENTS)]
     return {"service": service, "url": url, "token": token, "events": events}
 
 
@@ -102,9 +106,24 @@ async def notify_user(user_id, event: str, *, title: str, message: str, data: di
     settings = (user or {}).get("notifications") or {}
     if not user or not user.get("enabled") or not settings.get("url") or event not in (settings.get("events") or []):
         return False
+    if event in ADMIN_EVENTS and user.get("role") != "admin":
+        return False  # chosen while they were an administrator
     try:
         await send(settings, title=title, message=message, event=event, data=data)
     except Exception as exc:
         log.warning(f"[NOTIFY] Couldn't notify {user.get('username')} ({event}): {exc}")
         return False
     return True
+
+
+async def notify_admins(event: str, *, title: str, message: str, data: dict | None = None) -> int:
+    """Send ``event`` to every enabled administrator who chose it. Never raises."""
+    try:
+        admins = [user for user in store.list_users() if user.get("role") == "admin" and user.get("enabled")]
+    except Exception:
+        return 0
+    sent = 0
+    for admin in admins:
+        if await notify_user(admin["id"], event, title=title, message=message, data=data):
+            sent += 1
+    return sent

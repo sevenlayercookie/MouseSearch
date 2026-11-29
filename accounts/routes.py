@@ -228,7 +228,8 @@ async def save_notifications():
     data = await _json_body()
     user = store.get_user(account["id"]) or {}
     try:
-        settings = notifications.normalize(data, user.get("notifications"))
+        settings = notifications.normalize(data, user.get("notifications"),
+                                           admin=account.get("role") == ROLE_ADMIN)
     except notifications.NotificationError as exc:
         return _error(str(exc))
     store.set_notifications(account["id"], settings)

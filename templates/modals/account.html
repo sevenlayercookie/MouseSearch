@@ -121,6 +121,8 @@
               <label class="form-check-label small" for="profile-notify-downloads">My downloads finishing</label></div>
             <div class="form-check"><input class="form-check-input" type="checkbox" value="watches" id="profile-notify-watches">
               <label class="form-check-label small" for="profile-notify-watches">My watches finding books</label></div>
+            {% if IS_ADMIN %}<div class="form-check"><input class="form-check-input" type="checkbox" value="new_requests" id="profile-notify-new-requests">
+              <label class="form-check-label small" for="profile-notify-new-requests">New requests and problem reports waiting for me</label></div>{% endif %}
           </div>
           <div class="d-flex gap-2">
             <button type="submit" class="btn btn-sm btn-outline-primary">Save</button>

@@ -692,6 +692,29 @@ class PersonalNotificationTests(AppAuthTestCase):
         # Events they didn't choose aren't sent.
         self.assertFalse(await notifications.notify_user(kid["id"], "downloads", title="x", message="y"))
 
+    async def test_administrators_can_hear_about_new_requests(self):
+        self.add_user("kid", policy="approval")
+        client = await self.sign_in("kid")
+        # Only administrators may choose it.
+        saved = await client.put("/api/account/notifications", headers=SAME_ORIGIN, json={
+            "service": "ntfy", "url": "https://ntfy.example/kid", "events": ["new_requests", "requests"]})
+        self.assertEqual((await saved.get_json())["account"]["notifications"]["events"], ["requests"])
+        admin = await self.sign_in("admin", self.app.test_client())
+        saved = await admin.put("/api/account/notifications", headers=SAME_ORIGIN, json={
+            "service": "ntfy", "url": "https://ntfy.example/admin", "events": ["new_requests"]})
+        self.assertEqual((await saved.get_json())["account"]["notifications"]["events"], ["new_requests"])
+        self.remember(tid="101")
+        await client.post("/api/requests", json={"id": "101", "note": "For school"}, headers=SAME_ORIGIN)
+        self.assertEqual([str(r.url.copy_with(query=None)) for r in self.sent], ["https://ntfy.example/admin"])
+        self.assertIn("kid requested", self.sent[0].content.decode())
+        self.assertIn("For school", self.sent[0].content.decode())
+        self.assertEqual(self.sent[0].url.params["title"], "New book request")
+        # Someone who stops being an administrator stops hearing about them.
+        store.create_user("boss", password="boss-password-1", role="admin")
+        admin_id = store.get_user_by_username("admin")["id"]
+        store.update_user(admin_id, {"role": "user"})
+        self.assertFalse(await notifications.notify_user(admin_id, "new_requests", title="x", message="y"))
+
     async def test_download_owner_hears_it_finished(self):
         kid = self.add_user("kid")
         store.set_notifications(kid["id"], {"service": "ntfy", "url": "https://ntfy.example/kid", "token": "",
