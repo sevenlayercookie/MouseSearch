@@ -3317,6 +3317,22 @@ async def login_mam():
     result = await fetch_mam_json_load_result()
     return result["data"] is not None
 
+MAM_MIN_RATIO = 1.0  # MyAnonaMouse's ratio floor for members
+
+
+def mam_download_budget_bytes(user_data: dict) -> int | None:
+    """How much more can be downloaded (not freeleech) before the ratio falls to MAM_MIN_RATIO."""
+    gib = 1024 ** 3
+    try:
+        uploaded = float(user_data["uploaded_bytes"]) if user_data.get("uploaded_bytes") is not None \
+            else parse_size_to_gb(user_data.get("uploaded"), default=None) * gib
+        downloaded = float(user_data["downloaded_bytes"]) if user_data.get("downloaded_bytes") is not None \
+            else parse_size_to_gb(user_data.get("downloaded"), default=None) * gib
+    except (TypeError, ValueError):
+        return None
+    return max(0, int(uploaded / MAM_MIN_RATIO - downloaded))
+
+
 async def push_mam_stats():
     """Fetch MAM user stats and broadcast them via SSE."""
     user_data = await fetch_mam_json_load()
@@ -3328,7 +3344,9 @@ async def push_mam_stats():
     # Format seedbonus for display
     if seedbonus := user_data.get("seedbonus"):
         user_data["seedbonus_formatted"] = f"{seedbonus:,}"
-    
+    user_data["download_budget_bytes"] = mam_download_budget_bytes(user_data)
+    user_data["min_ratio"] = MAM_MIN_RATIO
+
     # Broadcast MAM stats via SSE
     await broadcast_payload({
         "event": "mam-stats",
@@ -3722,6 +3740,8 @@ async def mam_user_data():
         
     if seedbonus := user_data.get("seedbonus"):
         user_data["seedbonus_formatted"] = f"{seedbonus:,}"
+    user_data["download_budget_bytes"] = mam_download_budget_bytes(user_data)
+    user_data["min_ratio"] = MAM_MIN_RATIO
 
     user_data["message"] = "MyAnonaMouse is connected."
     user_data["current_mam_cookie"] = current_cookie_display

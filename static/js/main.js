@@ -3099,7 +3099,7 @@ function initializeEventStream() {
                         const element = document.getElementById(elementId);
                         if (element) element.textContent = userData[dataKey] || userData['seedbonus'] || 'N/A';
                     }
-                    setMamWedges(userData);
+                    setMamExtras(userData);
                     if (userData.seedbonus !== undefined) {
                         window.currentBonusPoints = parseFloat(userData.seedbonus || 0);
                         updateMaxUploadPurchaseDisplay();
@@ -3586,12 +3586,29 @@ function hideMamNotConfiguredPrompt() {
 }
 
 
-// Wedges on hand, under Bonus Points (jsonLoad.php's "wedges").
-function setMamWedges(data) {
-    const element = document.getElementById('mam-wedges');
-    if (!element) return;
-    const wedges = data ? Number(data.wedges) : NaN;
-    element.textContent = Number.isFinite(wedges) ? wedges.toLocaleString() : 'N/A';
+// Wedges on hand (jsonLoad.php's "wedges") and how much can be downloaded before
+// the ratio falls to MyAnonaMouse's minimum (worked out by the server).
+function setMamExtras(data) {
+    const wedgesElement = document.getElementById('mam-wedges');
+    if (wedgesElement) {
+        const wedges = data ? Number(data.wedges) : NaN;
+        wedgesElement.textContent = Number.isFinite(wedges) ? wedges.toLocaleString() : 'N/A';
+    }
+    const budgetElement = document.getElementById('mam-download-budget');
+    if (budgetElement) {
+        const budget = data && data.download_budget_bytes !== null && data.download_budget_bytes !== undefined
+            ? Number(data.download_budget_bytes) : NaN;
+        if (!Number.isFinite(budget)) {
+            budgetElement.textContent = 'N/A';
+            budgetElement.removeAttribute('title');
+            return;
+        }
+        const gib = budget / 1024 ** 3;
+        budgetElement.textContent = gib >= 1024 ? `${(gib / 1024).toFixed(1)} TiB`
+            : gib >= 10 ? `${Math.floor(gib).toLocaleString()} GiB` : `${gib.toFixed(1)} GiB`;
+        budgetElement.title = `How much you can download before your ratio falls to ${Number(data.min_ratio || 1).toFixed(1)}. Freeleech downloads don't count.`;
+        budgetElement.className = gib < 10 ? 'text-danger' : gib < 50 ? 'text-warning-emphasis' : '';
+    }
 }
 
 function loadMamUserData() {
@@ -3631,7 +3648,7 @@ function loadMamUserData() {
             document.getElementById('mam-downloaded').textContent = data.downloaded || 'N/A';
             document.getElementById('mam-ratio').textContent = data.ratio || 'N/A';
             document.getElementById('mam-bonus').textContent = data.seedbonus_formatted || 'N/A';
-            setMamWedges(data);
+            setMamExtras(data);
 
             window.currentVipUntil = data.vip_until;
             window.currentBonusPoints = parseFloat(data.seedbonus || 0);
@@ -3687,7 +3704,7 @@ function loadMamUserData() {
             document.getElementById('mam-downloaded').textContent = 'N/A';
             document.getElementById('mam-ratio').textContent = 'N/A';
             document.getElementById('mam-bonus').textContent = 'N/A';
-            setMamWedges(null);
+            setMamExtras(null);
             window.currentVipUntil = null;
             window.currentBonusPoints = 0;
             window.isVipActive = false;

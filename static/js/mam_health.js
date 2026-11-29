@@ -48,6 +48,14 @@
         return `${Math.round(seconds / 86400)} d ago`;
     }
 
+    // +1 for something received, -1 for something spent or given away, 0 when unclear.
+    const SPENDING = new Set(['wedgePF', 'wedgeGFL', 'millionaires']);
+    function bonusDirection(item) {
+        if (SPENDING.has(item.type)) return -1;
+        const amount = Number(item.amount) || 0;
+        return Math.sign(amount);
+    }
+
     function bonusLine(item) {
         const label = BONUS_TEXT[item.type] || item.type;
         const amount = Number(item.amount) || 0;
@@ -62,9 +70,11 @@
             detail = `<a href="#book=${encodeURIComponent(item.torrent_id)}" data-open-book="${escapeHtml(item.torrent_id)}"
                 data-title="${escapeHtml(item.title)}" class="link-body-emphasis">${title}</a>`;
         }
+        const direction = bonusDirection(item);
         const via = item.via_mousesearch
             ? `<span class="badge text-bg-primary-subtle text-primary-emphasis ms-1">via MouseSearch${item.for_user ? ` · ${escapeHtml(item.for_user)}` : ''}</span>` : '';
-        return `<li class="list-group-item d-flex justify-content-between gap-2">
+        const tint = direction > 0 ? ' list-group-item-success' : direction < 0 ? ' list-group-item-danger' : '';
+        return `<li class="list-group-item d-flex justify-content-between gap-2${tint}">
             <span class="min-w-0"><span class="fw-semibold">${escapeHtml(label)}</span>${detail ? ` · ${detail}` : ''}${via}</span>
             <span class="text-body-secondary text-nowrap">${escapeHtml(when(item.at))}</span></li>`;
     }
@@ -113,11 +123,10 @@
 
         const bonus = data.bonus || [];
         const wedgesUsed = bonus.filter((item) => item.type === 'wedgePF' || item.type === 'wedgeGFL');
-        const viaUs = wedgesUsed.filter((item) => item.via_mousesearch).length;
         const bonusHtml = !data.bonus_available ? '<div class="small text-body-secondary">Wedge and gift history isn\'t available right now.</div>'
             : bonus.length ? `
             <details class="mt-2">
-              <summary class="small fw-semibold">Wedges and gifts (${bonus.length} most recent)${wedgesUsed.length ? ` · ${wedgesUsed.length} wedge${wedgesUsed.length === 1 ? '' : 's'} spent, ${viaUs} through MouseSearch` : ''}</summary>
+              <summary class="small fw-semibold">Wedges and gifts (${bonus.length} most recent)${wedgesUsed.length ? ` · ${wedgesUsed.length} wedge${wedgesUsed.length === 1 ? '' : 's'} spent` : ''}</summary>
               <ul class="list-group list-group-flush small mt-1 mam-health-bonus">${bonus.map(bonusLine).join('')}</ul>
             </details>` : '<div class="small text-body-secondary">No wedges or gifts yet.</div>';
 

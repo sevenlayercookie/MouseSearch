@@ -1131,6 +1131,18 @@ MAM_BONUS = [
 ]
 
 
+class MamDownloadBudgetTests(unittest.TestCase):
+    def test_budget_is_what_can_be_downloaded_before_the_minimum_ratio(self):
+        gib = 1024 ** 3
+        self.assertEqual(app_module.mam_download_budget_bytes({"uploaded_bytes": 500 * gib, "downloaded_bytes": 100 * gib}),
+                         int(500 * gib / app_module.MAM_MIN_RATIO - 100 * gib))
+        # Size strings when the byte counts are missing; never negative; unknown when unreadable.
+        self.assertEqual(app_module.mam_download_budget_bytes({"uploaded": "1.5 TiB", "downloaded": "512 GiB"}),
+                         int(1536 * gib / app_module.MAM_MIN_RATIO - 512 * gib))
+        self.assertEqual(app_module.mam_download_budget_bytes({"uploaded_bytes": 0, "downloaded_bytes": 5 * gib}), 0)
+        self.assertIsNone(app_module.mam_download_budget_bytes({}))
+
+
 class MamHealthTests(AppAuthTestCase):
     async def asyncSetUp(self):
         await super().asyncSetUp()
