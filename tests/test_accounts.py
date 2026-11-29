@@ -1025,6 +1025,81 @@ class WishTests(AppAuthTestCase):
         self.assertEqual(data, {"available": False, "books": []})
 
 
+class InviteTests(AppAuthTestCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.admin_client = await self.sign_in("admin", self.app.test_client())
+
+    async def invite(self, **body):
+        response = await self.admin_client.post("/api/invites", json=body, headers=SAME_ORIGIN)
+        data = await response.get_json()
+        return response.status_code, data, (data.get("url") or "").rsplit("/", 1)[-1]
+
+    async def join(self, token, client=None, **form):
+        form = {"username": "newbie", "display_name": "New Reader", "password": PASSWORD,
+                "password_confirm": PASSWORD, **form}
+        return await (client or self.app.test_client()).post(f"/invite/{token}", form=form, headers=SAME_ORIGIN)
+
+    async def test_someone_joins_with_an_invitation(self):
+        status, data, token = await self.invite(label="Gran", download_policy="freeleech", days=7)
+        self.assertEqual(status, 201)
+        self.assertTrue(data["url"].startswith("http://localhost/invite/"))
+        page = await self.app.test_client().get(f"/invite/{token}")
+        text = await page.get_data(as_text=True)
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("admin invited you", text)
+        self.assertIn("freeleech books", text)
+        self.assertEqual(page.headers["Referrer-Policy"], "no-referrer")
+        # Mistakes keep what they typed.
+        bad = await self.join(token, password_confirm="different")
+        self.assertIn("passwords don&#39;t match", await bad.get_data(as_text=True))
+        self.assertIn('value="newbie"', await bad.get_data(as_text=True))
+        self.assertEqual((await self.join(token, username="admin")).status_code, 400)
+
+        client = self.app.test_client()
+        joined = await self.join(token, client)
+        self.assertEqual((joined.status_code, joined.headers["Location"]), (302, "/?notice=joined"))
+        me = (await (await client.get("/api/account/me")).get_json())["account"]
+        self.assertEqual((me["username"], me["role"], me["download_policy"]), ("newbie", "user", "freeleech"))
+        self.assertEqual(me["display_name"], "New Reader")
+        # One person only, then it's spent.
+        self.assertEqual((await self.app.test_client().get(f"/invite/{token}")).status_code, 410)
+        self.assertEqual((await self.join(token, username="another")).status_code, 410)
+        listed = (await (await self.admin_client.get("/api/invites")).get_json())["invites"][0]
+        self.assertEqual((listed["label"], listed["uses"], listed["joined"], listed["usable"]), ("Gran", 1, ["newbie"], False))
+        self.assertNotIn("token", json.dumps(listed))
+
+    async def test_never_an_administrator_and_limits_on_links(self):
+        status, _, token = await self.invite(role="admin", download_policy="unrestricted", max_uses=2)
+        self.assertEqual(status, 201)
+        await self.join(token)
+        self.assertEqual(store.get_user_by_username("newbie")["role"], "user")
+        await self.join(token, username="second")
+        self.assertIsNotNone(store.get_user_by_username("second"))
+        self.assertEqual((await self.join(token, username="third")).status_code, 410)
+        for bad in ({"days": 2}, {"max_uses": 0}, {"max_uses": 99}):
+            with self.subTest(bad=bad):
+                self.assertEqual((await self.invite(**bad))[0], 400)
+
+    async def test_withdrawn_and_expired_links_stop_working(self):
+        _, data, token = await self.invite()
+        await self.admin_client.delete(f"/api/invites/{data['invite']['id']}", headers=SAME_ORIGIN)
+        self.assertEqual((await self.join(token)).status_code, 410)
+        _, data, token = await self.invite(days=1)
+        store._get_conn().execute("UPDATE invites SET expires_at = ? WHERE id = ?",
+                                  ((store.utc_now() - timedelta(minutes=1)).isoformat(), data["invite"]["id"]))
+        self.assertEqual((await self.join(token)).status_code, 410)
+        self.assertIsNone(store.get_user_by_username("newbie"))
+
+    async def test_only_administrators_invite_and_only_with_sign_in_on(self):
+        self.add_user("kid")
+        kid = await self.sign_in("kid")
+        self.assertEqual((await kid.post("/api/invites", json={}, headers=SAME_ORIGIN)).status_code, 403)
+        _, _, token = await self.invite()
+        self.app.config["AUTH_ENABLED"] = False
+        self.assertEqual((await self.app.test_client().get(f"/invite/{token}")).status_code, 302)
+
+
 class PersonalWatchTests(AppAuthTestCase):
     WATCH = {"name": "Klune", "query": "T J Klune", "cost": "ratio", "torrent_category": "secret"}
 

@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en" data-bs-theme="dark">
+
+<head>
+  <script src="{{ url_for('static', filename='bootstrap/js/color-modes.js') }}"></script>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <meta name="referrer" content="no-referrer">
+  <title>Join MouseSearch</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='bootstrap/css/bootstrap.min.css') }}" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v=STATIC_ASSET_VERSION) }}">
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon/favicon.svg') }}" />
+  <link rel="shortcut icon" href="{{ url_for('static', filename='favicon/favicon.ico') }}" />
+  <meta name="theme-color" content="#712cf9">
+</head>
+
+<body class="bg-body-tertiary">
+  <main class="container px-3 login-page">
+    <div class="d-flex justify-content-center align-items-center p-3 mb-3 text-white bg-purple rounded shadow-sm">
+      <img src="{{ url_for('static', filename='favicon/favicon.svg') }}" alt="" width="48" height="48" class="me-2">
+      <h1 class="h2 mb-0 text-white lh-1">MouseSearch</h1>
+    </div>
+
+    <div class="p-4 bg-body rounded shadow-sm">
+      {% if not invite %}
+      <h2 class="h5 mb-2">This invitation can't be used</h2>
+      <p class="text-body-secondary small mb-3">It has expired, was already used or was withdrawn. Ask whoever sent it for a new one.</p>
+      <a class="btn btn-outline-secondary w-100" href="{{ request.root_path }}/login">Go to sign in</a>
+      {% else %}
+      <h2 class="h5 mb-1">Create your account</h2>
+      <p class="text-body-secondary small mb-3">
+        {% if invite.created_by %}{{ invite.created_by }} invited you to MouseSearch.{% else %}You're invited to MouseSearch.{% endif %}
+        {{ policy_text }}
+      </p>
+
+      {% if error %}
+      <div class="alert alert-danger small" role="alert" id="invite-error">{{ error }}</div>
+      {% endif %}
+
+      <form method="post" action="{{ request.root_path }}/invite/{{ token }}" novalidate>
+        <div class="form-floating mb-3">
+          <input type="text" class="form-control" id="username" name="username" value="{{ username }}"
+            placeholder="Username" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus>
+          <label for="username">Username (to sign in with)</label>
+        </div>
+        <div class="form-floating mb-3">
+          <input type="text" class="form-control" id="display_name" name="display_name" value="{{ display_name }}"
+            placeholder="Your name" maxlength="120" autocomplete="name">
+          <label for="display_name">Your name (optional)</label>
+        </div>
+        <div class="form-floating mb-3">
+          <input type="password" class="form-control" id="password" name="password" placeholder="Password"
+            autocomplete="new-password" required>
+          <label for="password">Password</label>
+        </div>
+        <div class="form-floating mb-2">
+          <input type="password" class="form-control" id="password_confirm" name="password_confirm"
+            placeholder="Confirm password" autocomplete="new-password" required>
+          <label for="password_confirm">Confirm password</label>
+        </div>
+        <div class="form-text mb-3">At least 8 characters. You can add a passkey afterwards.</div>
+        <button class="btn btn-primary w-100" type="submit">
+          <i class="bi bi-person-check me-1"></i>Create account and sign in
+        </button>
+      </form>
+
+      {% if oauth_providers %}
+      <div class="login-divider my-3"><span>or</span></div>
+      <div class="d-grid gap-2">
+        {% for provider in oauth_providers %}
+        <a class="btn btn-outline-secondary" href="{{ request.root_path }}/auth/oauth/{{ provider.id }}/start?invite={{ token | urlencode }}">
+          <i class="bi bi-{{ provider.icon }} me-1"></i>Join with {{ provider.name }}
+        </a>
+        {% endfor %}
+      </div>
+      {% endif %}
+      {% endif %}
+    </div>
+  </main>
+</body>
+
+</html>

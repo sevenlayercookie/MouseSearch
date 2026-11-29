@@ -477,6 +477,11 @@ async def start(provider_id: str):
     if provider is None:
         return await _login_error("That sign-in option isn't available.", 404)
     intent = "link" if request.args.get("intent") == "link" else "login"
+    invite_token = str(request.args.get("invite") or "")
+    if invite_token:
+        if store.find_invite(invite_token) is None:
+            return await _login_error("That invitation has expired or was already used. Ask for a new one.", 410)
+        intent = "invite"
     account = core.current_account_or_none()
     if intent == "link" and (not core.is_signed_in(account) or account.get("implicit")):
         return redirect(core.login_url())
@@ -493,6 +498,7 @@ async def start(provider_id: str):
         "provider": provider["id"],
         "intent": intent,
         "user_id": account["id"] if intent == "link" else None,
+        "invite": invite_token if intent == "invite" else "",
         "next": core.safe_next_path(request.args.get("next")),
         "nonce": nonce,
         "code_verifier": verifier,
@@ -581,7 +587,18 @@ async def finish():
         return _notice_redirect("oauth-linked")
 
     user = store.find_identity_user(provider_key, identity["subject"])
+    if flow["intent"] == "invite" and user is None:
+        # A new account from an invitation, signed in with this provider from now on.
+        try:
+            user = store.join_with_invite(flow["invite"], _unique_username(identity), display_name=identity["name"])
+        except store.AccountError as exc:
+            return await _login_error(str(exc), 410)
+        store.link_identity(user["id"], provider_key, identity["subject"], label)
+        current_app.logger.info(f"[AUTH] '{user['username']}' joined with an invitation and {provider['name']} ({label})")
+        core.start_session(user)
+        return redirect(f"{request.root_path}/?notice=joined")
     if user is not None:
+        # Already has an account (an invitation isn't used up for that): just sign them in.
         store.link_identity(user["id"], provider_key, identity["subject"], label)  # refresh the label
     elif provider["auto_create"] and identity["email_verified"] and email_allowed(provider, identity["email"]):
         user = store.create_user(

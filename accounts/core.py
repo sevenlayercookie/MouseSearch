@@ -99,6 +99,8 @@ ENDPOINT_CAPABILITIES: dict[str, str] = {
     "accounts.logout": PUBLIC,
     "accounts.me": PUBLIC,
     "accounts.signin_link": PUBLIC,
+    "accounts.invite_page": PUBLIC,
+    "accounts.invite_submit": PUBLIC,
     "passkeys.login_options": PUBLIC,
     "passkeys.login_verify": PUBLIC,
     "oauth.start": PUBLIC,

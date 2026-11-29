@@ -177,6 +177,19 @@ def _get_conn() -> sqlite3.Connection:
             );
             CREATE INDEX IF NOT EXISTS idx_downloads_user ON downloads(user_id, created_at DESC);
             CREATE INDEX IF NOT EXISTS idx_downloads_created ON downloads(created_at DESC);
+            CREATE TABLE IF NOT EXISTS invites (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                token_hash TEXT NOT NULL UNIQUE,
+                label TEXT NOT NULL DEFAULT '',
+                download_policy TEXT NOT NULL DEFAULT 'approval',
+                max_uses INTEGER NOT NULL DEFAULT 1,
+                uses INTEGER NOT NULL DEFAULT 0,
+                joined TEXT NOT NULL DEFAULT '[]',
+                created_by TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                revoked_at TEXT
+            );
             CREATE TABLE IF NOT EXISTS signin_links (
                 token_hash TEXT PRIMARY KEY,
                 user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -948,6 +961,86 @@ def redeem_signin_link(token: str) -> dict | None:
         conn.commit()
     user = get_user(row["user_id"]) if row else None
     return user if user and user["enabled"] else None
+
+
+# --------------------------------------------------------------------------- invitations
+MAX_INVITE_USES = 25
+
+
+def _invite_from_row(row: sqlite3.Row | None) -> dict | None:
+    if row is None:
+        return None
+    invite = dict(row)
+    invite.pop("token_hash", None)
+    try:
+        invite["joined"] = json.loads(invite.get("joined") or "[]")
+    except (TypeError, ValueError):
+        invite["joined"] = []
+    expires = parse_iso(invite["expires_at"])
+    invite["usable"] = (not invite["revoked_at"] and invite["uses"] < invite["max_uses"]
+                        and expires is not None and expires > utc_now())
+    return invite
+
+
+def create_invite(*, lifetime: timedelta, download_policy=POLICY_APPROVAL, max_uses: int = 1, label: str = "",
+                  created_by: str = "") -> tuple[str, dict]:
+    """A link people use to create their own account (always a user, never an administrator)."""
+    max_uses = max(1, min(int(max_uses or 1), MAX_INVITE_USES))
+    token = secrets.token_urlsafe(32)
+    now = utc_now()
+    with _lock:
+        conn = _get_conn()
+        cursor = conn.execute(
+            "INSERT INTO invites (token_hash, label, download_policy, max_uses, created_by, created_at, expires_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (_token_hash(token), str(label or "").strip()[:120], normalize_policy(download_policy), max_uses,
+             str(created_by)[:64], now.isoformat(), (now + lifetime).isoformat()),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM invites WHERE id = ?", (cursor.lastrowid,)).fetchone()
+    return token, _invite_from_row(row)
+
+
+def find_invite(token: str) -> dict | None:
+    """The invitation for ``token`` if it can still be used."""
+    if not token:
+        return None
+    with _lock:
+        row = _get_conn().execute("SELECT * FROM invites WHERE token_hash = ?", (_token_hash(token),)).fetchone()
+    invite = _invite_from_row(row)
+    return invite if invite and invite["usable"] else None
+
+
+def list_invites(*, limit: int = 50) -> list[dict]:
+    with _lock:
+        rows = _get_conn().execute("SELECT * FROM invites ORDER BY id DESC LIMIT ?", (int(limit),)).fetchall()
+    return [_invite_from_row(row) for row in rows]
+
+
+def revoke_invite(invite_id) -> bool:
+    with _lock:
+        conn = _get_conn()
+        cursor = conn.execute("UPDATE invites SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
+                              (utc_now_iso(), int(invite_id)))
+        conn.commit()
+        return cursor.rowcount > 0
+
+
+def join_with_invite(token: str, username, *, password_hash: str | None = None, display_name: str = "") -> dict:
+    """Use up one place on an invitation and create the account it's for, in one step."""
+    with _lock:
+        invite = find_invite(token)
+        if invite is None:
+            raise AccountError("This invitation has expired or was already used. Ask for a new one.")
+        user = create_user(username, password_hash=password_hash, role=ROLE_USER,
+                           download_policy=invite["download_policy"], display_name=display_name)
+        conn = _get_conn()
+        conn.execute(
+            "UPDATE invites SET uses = uses + 1, joined = ? WHERE id = ?",
+            (json.dumps((invite["joined"] + [user["username"]])[-MAX_INVITE_USES:]), invite["id"]),
+        )
+        conn.commit()
+    return user
 
 
 # --------------------------------------------------------------------------- sessions

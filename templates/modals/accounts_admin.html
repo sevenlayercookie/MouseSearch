@@ -359,3 +359,61 @@
     </form>
   </div>
 </div>
+
+<div class="modal fade" id="inviteModal" tabindex="-1" aria-labelledby="inviteModalLabel" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <form class="modal-content" id="invite-form" novalidate>
+      <div class="modal-header">
+        <h5 class="modal-title" id="inviteModalLabel"><i class="bi bi-envelope-plus me-2"></i>Invite someone</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <p class="small text-body-secondary">
+          Whoever opens the link picks their own username and password (or uses a sign-in provider you set up).
+          Invitations make user accounts, never administrators.
+        </p>
+        <div id="invite-fields">
+          <div class="form-floating mb-2">
+            <input type="text" class="form-control" id="invite-label" placeholder="Who it's for" maxlength="120">
+            <label for="invite-label">Who it's for (optional, only you see it)</label>
+          </div>
+          <div class="form-floating mb-2">
+            <select class="form-select" id="invite-policy"></select>
+            <label for="invite-policy">They can</label>
+          </div>
+          <div class="row g-2">
+            <div class="col-6">
+              <div class="form-floating">
+                <select class="form-select" id="invite-days">
+                  <option value="1">1 day</option>
+                  <option value="7" selected>1 week</option>
+                  <option value="30">1 month</option>
+                </select>
+                <label for="invite-days">Link works for</label>
+              </div>
+            </div>
+            <div class="col-6">
+              <div class="form-floating">
+                <input type="number" class="form-control" id="invite-uses" min="1" max="25" value="1">
+                <label for="invite-uses">How many people</label>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div id="invite-result" class="d-none">
+          <label class="small fw-semibold mb-1" for="invite-url">Send them this link</label>
+          <div class="input-group input-group-sm">
+            <input type="text" class="form-control font-monospace" id="invite-url" readonly>
+            <button type="button" class="btn btn-outline-secondary" id="invite-copy" title="Copy"><i class="bi bi-clipboard"></i><span class="visually-hidden">Copy</span></button>
+          </div>
+          <div class="form-text">Copy it now: it isn't shown again. You can withdraw it from the list of invitations.</div>
+        </div>
+        <div class="alert alert-danger small mt-3 mb-0 d-none" id="invite-error" role="alert"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal" id="invite-close">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="invite-create">Create link</button>
+      </div>
+    </form>
+  </div>
+</div>

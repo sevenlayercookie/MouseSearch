@@ -150,6 +150,69 @@ async def signin_link(token: str):
     return redirect(f"{request.root_path}/?notice=welcome")
 
 
+INVITE_LIFETIMES = (1, 7, 30)  # days
+INVITE_POLICY_TEXT = {
+    "unrestricted": "Your account can download books directly.",
+    "freeleech": "Your account can download freeleech books and request the rest.",
+    "approval": "Your account can request books for the administrator to approve.",
+}
+
+
+async def render_invite_page(token: str, *, error: str = "", username: str = "", display_name: str = "",
+                             status: int = 200):
+    invite = store.find_invite(token)
+    html = await render_template(
+        "invite.html",
+        invite=invite,
+        token=token,
+        error=error,
+        username=username,
+        display_name=display_name,
+        policy_text=INVITE_POLICY_TEXT.get((invite or {}).get("download_policy"), ""),
+        oauth_providers=[oauth.login_view(p) for p in oauth.configured_providers() if p["enabled"]] if invite else [],
+    )
+    response = await current_app.make_response((html, status if invite else 410))
+    response.headers["Referrer-Policy"] = "no-referrer"  # the token is in the address
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@accounts_bp.route("/invite/<token>", methods=["GET"])
+async def invite_page(token: str):
+    if not core.auth_enabled():
+        return redirect(f"{request.root_path}/")
+    return await render_invite_page(token)
+
+
+@accounts_bp.route("/invite/<token>", methods=["POST"])
+async def invite_submit(token: str):
+    """Someone creates their own account from an invitation."""
+    if not core.auth_enabled():
+        return redirect(f"{request.root_path}/")
+    form = await request.form
+    username = form.get("username", "").strip()
+    display_name = form.get("display_name", "").strip()[:120]
+    password = form.get("password", "")
+
+    async def again(message: str, status: int = 400):
+        return await render_invite_page(token, error=message, username=username, display_name=display_name,
+                                        status=status)
+
+    if store.find_invite(token) is None:
+        return await render_invite_page(token)
+    if password != form.get("password_confirm", ""):
+        return await again("The passwords don't match.")
+    try:
+        store.validate_username(username)
+        password_hash = await asyncio.to_thread(store.hash_password, store.validate_password(password))
+        user = store.join_with_invite(token, username, password_hash=password_hash, display_name=display_name)
+    except store.AccountError as exc:
+        return await again(str(exc))
+    core.start_session(user)
+    current_app.logger.info(f"[AUTH] '{user['username']}' joined with an invitation from {request.remote_addr}")
+    return redirect(f"{request.root_path}/?notice=joined")
+
+
 @accounts_bp.route("/setup", methods=["POST"])
 async def setup_submit():
     """First-run: create the first administrator when sign-in is on but no accounts exist."""
@@ -537,6 +600,47 @@ async def create_signin_link(user_id: int):
         "expires_in_hours": int(SIGNIN_LINK_LIFETIME.total_seconds() // 3600),
         "message": f"Sign-in link for {user['username']} created. It works once, for 3 days.",
     })
+
+
+def _invite_payload(invite: dict) -> dict:
+    return {key: invite.get(key) for key in ("id", "label", "download_policy", "max_uses", "uses", "joined",
+                                             "created_by", "created_at", "expires_at", "revoked_at", "usable")}
+
+
+@accounts_bp.route("/api/invites", methods=["GET"])
+async def list_invites():
+    return jsonify({"invites": [_invite_payload(invite) for invite in store.list_invites()],
+                    "lifetimes": list(INVITE_LIFETIMES), "max_uses": store.MAX_INVITE_USES})
+
+
+@accounts_bp.route("/api/invites", methods=["POST"])
+async def create_invite():
+    """An invitation link: whoever opens it can create a user account (never an administrator)."""
+    data = await _json_body()
+    try:
+        days = int(data.get("days", 7))
+        uses = int(data.get("max_uses", 1))
+    except (TypeError, ValueError):
+        return _error("Choose how long the link works and how many people can use it.")
+    if days not in INVITE_LIFETIMES:
+        return _error("Invitations work for a day, a week or a month.")
+    if not 1 <= uses <= store.MAX_INVITE_USES:
+        return _error(f"An invitation can be used by 1 to {store.MAX_INVITE_USES} people.")
+    policy = normalize_policy(data.get("download_policy") or core.default_download_policy())
+    actor = core.current_account()["username"]
+    token, invite = store.create_invite(lifetime=timedelta(days=days), download_policy=policy, max_uses=uses,
+                                        label=str(data.get("label") or ""), created_by=actor)
+    current_app.logger.info(f"[AUTH] {actor} created an invitation ({uses} use(s), {days} day(s), {policy})")
+    return jsonify({"status": "success", "url": f"{core.public_base_url()}/invite/{token}",
+                    "invite": _invite_payload(invite),
+                    "message": "Invitation created. Copy the link now: it isn't shown again."}), 201
+
+
+@accounts_bp.route("/api/invites/<int:invite_id>", methods=["DELETE"])
+async def revoke_invite(invite_id: int):
+    if not store.revoke_invite(invite_id):
+        return _error("Invitation not found or already withdrawn.", 404)
+    return jsonify({"status": "success", "message": "Invitation withdrawn."})
 
 
 @accounts_bp.route("/api/users/<int:user_id>", methods=["DELETE"])

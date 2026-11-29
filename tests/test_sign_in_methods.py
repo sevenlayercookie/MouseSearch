@@ -322,6 +322,30 @@ class OAuthTests(AppAuthTestCase):
         self.assertEqual((await self.run_flow(self.app.test_client())).status_code, 403)
         self.assertIsNone(store.get_user_by_username("mum"))
 
+    async def test_invitations_work_with_a_provider(self):
+        await self.add_provider()  # no automatic accounts
+        created = await (await self.admin_client.post("/api/invites", headers=SAME_ORIGIN,
+                                                      json={"download_policy": "freeleech"})).get_json()
+        token = created["url"].rsplit("/", 1)[1]
+        page = await self.app.test_client().get(f"/invite/{token}")
+        self.assertIn(f"/auth/oauth/idp/start?invite={token}", await page.get_data(as_text=True))
+
+        client = self.app.test_client()
+        start = await client.get(f"/auth/oauth/idp/start?invite={token}")
+        grant = self.idp.authorize(start.headers["Location"])
+        callback = await client.get(f"/auth/oauth/idp/callback?code={grant['code']}&state={grant['state']}")
+        joined = await client.get(callback.headers["Location"])
+        self.assertEqual((joined.status_code, joined.headers["Location"]), (302, "/?notice=joined"))
+        user = store.get_user_by_username("kid")
+        self.assertEqual((user["role"], user["download_policy"], user["display_name"]), ("user", "freeleech", "Kid Reader"))
+        self.assertEqual(store.list_identities_for(user["id"])[0]["provider"], "oauth:idp")
+        # It was for one person.
+        self.assertEqual((await self.app.test_client().get(f"/auth/oauth/idp/start?invite={token}")).status_code, 410)
+        # They sign in with it from now on, without an invitation.
+        fresh = self.app.test_client()
+        signed_in = await self.run_flow(fresh)
+        self.assertEqual(signed_in.headers["Location"], "/after")
+
     async def test_tokens_for_someone_else_are_rejected(self):
         await self.add_provider(auto_create=True, allowed_emails="*")
         self.idp.audience = "another-app"

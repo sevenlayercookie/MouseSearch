@@ -687,6 +687,8 @@ OpenID Connect ID tokens are verified (signature, issuer, audience, expiry and n
 
 ### Sign-in links
 
+**Invitations:** **Invite someone** under Settings → Users makes a link that lets people create their own account: they choose a username and password, or join with one of your sign-in providers (even one without automatic accounts). You choose what their account can do, how long the link works (a day, a week or a month) and how many people can use it (up to 25). Invitations only ever create user accounts, never administrators. The link is shown once. The list under the button shows who joined, and **Withdraw** stops a link from working.
+
 In the user editor, **Create sign-in link** makes a link that signs that person in once, within 3 days. Use it to onboard someone without a password (they then add a passkey or link Google from **Sign-in & security**) or to let someone back in who lost their password. Users can be created without a password for this.
 
 Nobody can remove their last way to sign in.

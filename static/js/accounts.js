@@ -277,6 +277,7 @@
         history.replaceState(history.state, '', `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`);
         const notices = {
             welcome: ['Welcome! Add a passkey or a password so you can sign in again later.', 'info', true],
+            joined: ['Welcome to MouseSearch! Your account is ready. Profile & preferences in the account menu has your settings.', 'success', false],
             'oauth-linked': ['Account linked. You can now sign in with it.', 'success', true],
             'oauth-taken': ['That account is already linked to a different MouseSearch user.', 'warning', true],
         };
@@ -1324,6 +1325,8 @@
             renderAuthSettings(settings);
             renderUsers();
             renderProviders();
+            $('users-invite-button')?.classList.toggle('d-none', !settings.settings.AUTH_ENABLED);
+            if (settings.settings.AUTH_ENABLED) loadInvites();
         } catch (error) {
             $('auth-settings-message').textContent = error.message;
             $('auth-settings-message').className = 'small text-center mt-2 text-danger';
@@ -1735,6 +1738,95 @@
         } finally {
             setBusy(save, false);
         }
+    }
+
+    // ------------------------------------------------------------------ invitations
+    async function loadInvites() {
+        const box = $('invites-list');
+        if (!box) return;
+        try {
+            const data = await api('/api/invites');
+            const now = Date.now();
+            const shown = (data.invites || []).filter((invite) => invite.usable || (invite.joined || []).length
+                || now - new Date(invite.created_at).getTime() < 7 * 86400 * 1000);
+            box.classList.toggle('d-none', !shown.length);
+            $('invites-items').innerHTML = shown.map((invite) => {
+                const joined = (invite.joined || []).length ? ` · joined: ${invite.joined.map(escapeHtml).join(', ')}` : '';
+                let state;
+                if (invite.revoked_at) state = 'withdrawn';
+                else if (invite.uses >= invite.max_uses) state = 'used';
+                else if (!invite.usable) state = 'expired';
+                else state = `${invite.max_uses - invite.uses} of ${invite.max_uses} left · expires ${escapeHtml(new Date(invite.expires_at).toLocaleDateString())}`;
+                return `<li class="list-group-item d-flex justify-content-between align-items-center gap-2">
+                    <span class="min-w-0"><span class="fw-semibold">${escapeHtml(invite.label || 'Invitation')}</span>
+                    <span class="text-body-secondary"> · ${escapeHtml(POLICY_TEXT[invite.download_policy] || invite.download_policy)} · ${state}${joined}</span></span>
+                    ${invite.usable ? `<button type="button" class="btn btn-sm btn-link text-danger p-0" data-invite-revoke="${invite.id}">Withdraw</button>` : ''}
+                  </li>`;
+            }).join('');
+        } catch (error) {
+            box.classList.add('d-none');
+        }
+    }
+
+    function openInviteDialog() {
+        $('invite-form').reset();
+        fillSelect($('invite-policy'), usersData.download_policies, authSettings?.settings.AUTH_DEFAULT_DOWNLOAD_POLICY || 'approval');
+        $('invite-fields').classList.remove('d-none');
+        $('invite-result').classList.add('d-none');
+        $('invite-create').classList.remove('d-none');
+        $('invite-close').textContent = 'Cancel';
+        showError($('invite-error'), '');
+        bootstrap.Modal.getOrCreateInstance($('inviteModal')).show();
+    }
+
+    async function createInvite(event) {
+        event.preventDefault();
+        const button = $('invite-create');
+        setBusy(button, true);
+        try {
+            const data = await api('/api/invites', { method: 'POST', body: {
+                label: $('invite-label').value.trim(),
+                download_policy: $('invite-policy').value,
+                days: Number($('invite-days').value),
+                max_uses: Number($('invite-uses').value),
+            } });
+            $('invite-url').value = data.url;
+            $('invite-fields').classList.add('d-none');
+            $('invite-result').classList.remove('d-none');
+            button.classList.add('d-none');
+            $('invite-close').textContent = 'Done';
+            $('invite-url').select();
+            loadInvites();
+        } catch (error) {
+            showError($('invite-error'), error.message);
+        } finally {
+            setBusy(button, false);
+        }
+    }
+
+    function initInvites() {
+        if (!$('inviteModal') || !$('users-invite-button')) return;
+        $('users-invite-button').addEventListener('click', openInviteDialog);
+        $('invite-form').addEventListener('submit', createInvite);
+        $('invite-copy').addEventListener('click', async () => {
+            try {
+                await navigator.clipboard.writeText($('invite-url').value);
+                toast('Link copied.', 'success');
+            } catch (error) {
+                $('invite-url').select();
+            }
+        });
+        $('invites-items').addEventListener('click', async (event) => {
+            const revoke = event.target.closest('[data-invite-revoke]');
+            if (!revoke || !window.confirm('Withdraw this invitation? The link stops working.')) return;
+            try {
+                const data = await api(`/api/invites/${revoke.dataset.inviteRevoke}`, { method: 'DELETE' });
+                toast(data.message, 'success');
+            } catch (error) {
+                toast(error.message, 'danger');
+            }
+            loadInvites();
+        });
     }
 
     async function saveAuthSettings() {
@@ -2246,5 +2338,6 @@
         initWishes();
         initDownloadsPanel();
         initAdmin();
+        if (isAdmin) initInvites();
     });
 })();
