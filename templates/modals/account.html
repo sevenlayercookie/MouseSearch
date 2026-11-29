@@ -274,6 +274,64 @@
   </div>
 </div>
 
+{% if not CURRENT_ACCOUNT.guest %}
+<div class="modal fade" id="wishModal" tabindex="-1" aria-labelledby="wishModalLabel" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
+    <form class="modal-content" id="wish-form" novalidate>
+      <div class="modal-header">
+        <h5 class="modal-title" id="wishModalLabel"><i class="bi bi-stars me-2"></i>Ask for a book that isn't here</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <p class="small text-body-secondary">
+          MouseSearch keeps checking MyAnonaMouse for it and sends it for approval as soon as it's there.
+        </p>
+        <div id="wish-search-area">
+          <div class="input-group mb-2">
+            <input type="search" class="form-control" id="wish-query" placeholder="Title or author" aria-label="Find the book">
+            <button type="button" class="btn btn-outline-primary" id="wish-search-button"><i class="bi bi-search"></i><span class="visually-hidden">Search</span></button>
+          </div>
+          <div class="form-text mb-2" id="wish-search-hint">Find it on Hardcover, or enter it yourself below.</div>
+          <div class="list-group mb-3" id="wish-results"></div>
+        </div>
+        <div id="wish-chosen" class="d-none border rounded p-2 mb-3 d-flex gap-2 align-items-center"></div>
+        <button type="button" class="btn btn-link btn-sm p-0 mb-2" id="wish-manual-toggle">Enter the title and author myself</button>
+        <div id="wish-manual" class="d-none">
+          <div class="form-floating mb-2">
+            <input type="text" class="form-control" id="wish-title" placeholder="Title" maxlength="500">
+            <label for="wish-title">Title</label>
+          </div>
+          <div class="form-floating mb-2">
+            <input type="text" class="form-control" id="wish-author" placeholder="Author" maxlength="500">
+            <label for="wish-author">Author</label>
+          </div>
+        </div>
+        <div class="mb-2">
+          <div class="small fw-semibold mb-1">Format</div>
+          <div class="btn-group btn-group-sm w-100" role="group" aria-label="Format">
+            <input type="radio" class="btn-check" name="wish-format" id="wish-format-any" value="" checked>
+            <label class="btn btn-outline-secondary" for="wish-format-any">Either</label>
+            <input type="radio" class="btn-check" name="wish-format" id="wish-format-audio" value="13">
+            <label class="btn btn-outline-secondary" for="wish-format-audio"><i class="bi bi-headphones me-1"></i>Audiobook</label>
+            <input type="radio" class="btn-check" name="wish-format" id="wish-format-ebook" value="14">
+            <label class="btn btn-outline-secondary" for="wish-format-ebook"><i class="bi bi-book me-1"></i>E-book</label>
+          </div>
+        </div>
+        <div class="form-floating">
+          <textarea class="form-control" id="wish-note" placeholder="Note" style="height: 4.5rem" maxlength="1000"></textarea>
+          <label for="wish-note">Note for the administrator (optional)</label>
+        </div>
+        <div class="alert alert-danger small mt-3 mb-0 d-none" id="wish-error" role="alert"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="wish-submit">Ask for it</button>
+      </div>
+    </form>
+  </div>
+</div>
+{% endif %}
+
 <div class="offcanvas offcanvas-end roundTop roundBottom w-md-50" tabindex="-1" id="requestsOffcanvas"
   aria-labelledby="requestsOffcanvasLabel">
   <div class="offcanvas-header border-bottom">
@@ -283,6 +341,11 @@
     <button type="button" class="btn-close" data-bs-dismiss="offcanvas" aria-label="Close"></button>
   </div>
   <div class="offcanvas-body bg-body-tertiary">
+    {% if not CURRENT_ACCOUNT.guest %}
+    <button type="button" class="btn btn-sm btn-outline-primary w-100 mb-3" data-wish-open>
+      <i class="bi bi-stars me-1"></i>Ask for a book that isn't on MyAnonaMouse
+    </button>
+    {% endif %}
     <ul class="nav nav-pills nav-fill small mb-3" id="requests-filter">
       <li class="nav-item"><button type="button" class="nav-link active" data-status="pending">Pending</button></li>
       <li class="nav-item"><button type="button" class="nav-link" data-status="">All</button></li>

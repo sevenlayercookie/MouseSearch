@@ -657,6 +657,8 @@ Users who can't download a torrent directly see **Request** instead of **Downloa
 
 ### Reporting a problem with a book
 
+**Books that aren't on MyAnonaMouse yet.** Signed-in people can ask for a book MAM doesn't have: **Ask for a book that isn't on MyAnonaMouse** in the requests panel, or **Not on MyAnonaMouse? Ask for it** when a search finds nothing. They find the book on Hardcover (or type the title and author) and choose audiobook, e-book or either. MouseSearch looks for it on MAM right away and then every few hours. When a torrent with the same title (ignoring subtitles) and one of the authors shows up, the request turns into an ordinary request for that torrent, preferring the chosen format, freeleech, then the best-seeded copy. You and the requester are told, and you approve it as usual. Until then you can **Check MyAnonaMouse now**, **Search** for it yourself, **Close** it (for example, if you got it elsewhere) or **Decline** it. These count toward the person's request limit.
+
 If a downloaded book is wrong (the wrong edition, missing chapters, poor audio), anyone who can request books can say so: **Report a problem** in the book's details, or on an approved request under **My requests**. Reports appear in the administrator's **Book requests** list with a red flag. **Mark resolved** closes one, with an optional reply that the reporter sees. Reports also send the `book_problem` webhook event.
 
 ### Passkeys

@@ -37,7 +37,9 @@ SESSION_TOUCH_INTERVAL_SECONDS = 300
 REQUEST_STATUSES = ("pending", "approved", "rejected", "cancelled", "failed", "resolved")
 # A "request" asks for a book; a "problem" reports something wrong with one
 # (wrong book, missing chapters, bad audio) so the administrator can replace it.
-REQUEST_KINDS = ("request", "problem")
+# A "wish" asks for a book that isn't on MyAnonaMouse yet (found on Hardcover or typed in);
+# MouseSearch keeps checking MAM and turns it into a "request" once it's there.
+REQUEST_KINDS = ("request", "problem", "wish")
 OPEN_REQUEST_STATUSES = ("pending",)
 
 _lock = threading.RLock()
@@ -219,6 +221,8 @@ ADDED_COLUMNS = {
     },
     "book_requests": {
         "kind": "TEXT NOT NULL DEFAULT 'request'",
+        # Wishes: when MouseSearch last looked for it on MAM.
+        "checked_at": "TEXT",
     },
 }
 
@@ -610,7 +614,8 @@ def request_times(user_id, since: datetime) -> list[str]:
     """When ``user_id`` made requests since ``since`` (oldest first), not counting ones they cancelled."""
     with _lock:
         rows = _get_conn().execute(
-            "SELECT created_at FROM book_requests WHERE user_id = ? AND kind = 'request' AND status != 'cancelled' "
+            "SELECT created_at FROM book_requests WHERE user_id = ? AND kind IN ('request', 'wish') "
+            "AND status != 'cancelled' "
             "AND created_at >= ? ORDER BY created_at",
             (int(user_id), since.isoformat()),
         ).fetchall()
@@ -1098,6 +1103,83 @@ def create_request(user: dict, torrent: dict, *, note: str = "", kind: str = "re
         )
         conn.commit()
         return get_request(cursor.lastrowid)
+
+
+def create_wish(user: dict, book: dict, *, note: str = "") -> tuple[dict, bool]:
+    """Ask for a book that isn't on MAM. ``book``: title, author, main_cat ("" = any format), payload.
+
+    Returns ``(request, created)``; asking again for a pending wish returns the existing one.
+    """
+    title = str(book.get("title") or "").strip()[:500]
+    if not title:
+        raise AccountError("Say which book you'd like.")
+    author = str(book.get("author") or "").strip()[:500]
+    for item in list_requests(user_id=user["id"], statuses=("pending",)) if user.get("id") is not None else []:
+        if item["kind"] == "wish" and item["title"].lower() == title.lower() and item["author"].lower() == author.lower():
+            return item, False
+    now = utc_now_iso()
+    with _lock:
+        conn = _get_conn()
+        cursor = conn.execute(
+            "INSERT INTO book_requests (user_id, username, torrent_id, title, author, main_cat, payload, note, kind, "
+            "status, created_at, updated_at) VALUES (?, ?, '', ?, ?, ?, ?, ?, 'wish', 'pending', ?, ?)",
+            (user["id"], user["username"], title, author, str(book.get("main_cat") or "")[:10],
+             json.dumps(book.get("payload") or {}), str(note or "").strip()[:1000], now, now),
+        )
+        conn.commit()
+        return get_request(cursor.lastrowid), True
+
+
+def wishes_to_check(*, checked_before: datetime, limit: int = 10) -> list[dict]:
+    """Pending wishes not looked for since ``checked_before``, least recently checked first."""
+    with _lock:
+        rows = _get_conn().execute(
+            "SELECT * FROM book_requests WHERE kind = 'wish' AND status = 'pending' "
+            "AND (checked_at IS NULL OR checked_at < ?) ORDER BY COALESCE(checked_at, '') , id LIMIT ?",
+            (checked_before.isoformat(), max(1, int(limit))),
+        ).fetchall()
+    return [_request_from_row(row) for row in rows]
+
+
+def mark_wish_checked(request_id) -> None:
+    with _lock:
+        conn = _get_conn()
+        conn.execute("UPDATE book_requests SET checked_at = ? WHERE id = ?", (utc_now_iso(), int(request_id)))
+        conn.commit()
+
+
+def fulfil_wish(request_id, torrent: dict) -> dict | None:
+    """A wish's book is on MAM now: it becomes an ordinary pending request for that torrent."""
+    item = get_request(request_id)
+    if item is None or item["kind"] != "wish" or item["status"] != "pending":
+        return None
+    payload = dict(torrent.get("payload") or {})
+    payload["wish"] = {"title": item["title"], "author": item["author"], **(item.get("payload") or {})}
+    now = utc_now_iso()
+    with _lock:
+        conn = _get_conn()
+        cursor = conn.execute(
+            "UPDATE book_requests SET kind = 'request', torrent_id = ?, title = ?, author = ?, narrator = ?, size = ?, "
+            "main_cat = ?, is_free = ?, payload = ?, checked_at = ?, updated_at = ? "
+            "WHERE id = ? AND kind = 'wish' AND status = 'pending'",
+            (
+                str(torrent.get("id") or "").strip(),
+                str(torrent.get("title") or item["title"])[:500],
+                str(torrent.get("author") or item["author"])[:500],
+                str(torrent.get("narrator") or "")[:500],
+                str(torrent.get("size") or "")[:40],
+                str(torrent.get("main_cat") or "")[:10],
+                1 if torrent.get("is_free") else 0,
+                json.dumps(payload),
+                now,
+                now,
+                int(request_id),
+            ),
+        )
+        conn.commit()
+        if cursor.rowcount == 0:
+            return None
+    return get_request(request_id)
 
 
 def get_request(request_id) -> dict | None:

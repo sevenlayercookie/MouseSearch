@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import app as app_module
-from accounts import book_requests, core, notifications, store
+from accounts import book_requests, core, notifications, store, wishes
 from watches import store as watch_store
 from accounts.permissions import direct_download_decision
 
@@ -902,6 +902,129 @@ class UsageLimitTests(RecordingDownloadsTestCase):
         self.assertEqual(result, {"waiting": "their request limit is reached"})
 
 
+class WishMatchingTests(unittest.TestCase):
+    def test_titles_and_authors(self):
+        wish = {"title": "The Long Way to a Small, Angry Planet", "author": "Becky Chambers"}
+        self.assertTrue(wishes.matches(wish, {"title": "The Long Way to a Small, Angry Planet", "author_info": "Becky Chambers"}))
+        self.assertTrue(wishes.matches(wish, {"title": "Long Way to a Small Angry Planet: Wayfarers 1", "author_info": "Chambers, Becky"}))
+        self.assertFalse(wishes.matches(wish, {"title": "A Closed and Common Orbit", "author_info": "Becky Chambers"}))
+        self.assertFalse(wishes.matches(wish, {"title": "The Long Way to a Small, Angry Planet", "author_info": "Someone Else"}))
+        self.assertTrue(wishes.matches({"title": "Dune", "author": ""}, {"title": "Dune (Deluxe Edition)", "author_info": "Frank Herbert"}))
+        self.assertFalse(wishes.matches({"title": "Dune", "author": "Frank Herbert"}, {"title": "Dune Messiah", "author_info": "Frank Herbert"}))
+        self.assertTrue(wishes.matches({"title": "Les Misérables", "author": "Victor Hugo"}, {"title": "Les Miserables", "author_info": "Victor Hugo"}))
+
+    def test_best_match_prefers_the_format_then_freeleech_then_seeders(self):
+        wish = {"title": "Dune", "author": "Frank Herbert", "main_cat": "13"}
+        items = [
+            {"id": "1", "title": "Dune", "author_info": "Frank Herbert", "main_cat": "14", "free": 1, "seeders": 90},
+            {"id": "2", "title": "Dune", "author_info": "Frank Herbert", "main_cat": "13", "free": 0, "seeders": 80},
+            {"id": "3", "title": "Dune", "author_info": "Frank Herbert", "main_cat": "13", "free": 1, "seeders": 5},
+        ]
+        self.assertEqual(wishes.best_match(wish, items, None)["id"], "3")
+        self.assertEqual(wishes.best_match(dict(wish, main_cat=""), items, None)["id"], "1")
+        self.assertIsNone(wishes.best_match(dict(wish, main_cat="15"), items, None))
+
+
+class WishTests(AppAuthTestCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.admin_client = await self.sign_in("admin", self.app.test_client())
+        self.add_user("kid", policy="approval")
+        self.kid = await self.sign_in("kid")
+
+    async def ask(self, client=None, **body):
+        body = {"kind": "wish", "title": "Dune", "author": "Frank Herbert", "main_cat": "13", **body}
+        response = await (client or self.kid).post("/api/requests", json=body, headers=SAME_ORIGIN)
+        return response.status_code, await response.get_json()
+
+    async def test_asking_and_finding_it_later(self):
+        status, body = await self.ask(note="For the trip", hardcover={
+            "book_id": 312460, "slug": "dune", "cover": "https://assets.hardcover.app/dune.jpg", "year": 1965,
+            "series": "Dune", "evil": "x"})
+        self.assertEqual(status, 201, body)
+        item = body["request"]
+        self.assertEqual((item["kind"], item["status"], item["torrent_id"]), ("wish", "pending", ""))
+        self.assertEqual(item["wish"], {"cover": "https://assets.hardcover.app/dune.jpg", "year": 1965,
+                                        "hardcover_slug": "dune", "series": "Dune"})
+        # Asking again is the same wish; MouseSearch looked once already (nothing there).
+        self.assertEqual((await self.ask())[1]["request"]["id"], item["id"])
+        self.assertIsNotNone(store.get_request(item["id"])["checked_at"])
+        # Not on MAM: it can't be approved, only checked, closed or declined.
+        approve = await self.admin_client.post(f"/api/requests/{item['id']}/approve", json={}, headers=SAME_ORIGIN)
+        self.assertEqual(approve.status_code, 409)
+        self.assertEqual((await self.kid.post(f"/api/requests/{item['id']}/check", headers=SAME_ORIGIN)).status_code, 403)
+
+        app_module.watch_mam_search.return_value = [
+            dict(mam_result("501", title="Dune Messiah", author="Frank Herbert")),
+            dict(mam_result("502", free=1, title="Dune", author="Frank Herbert")),
+        ]
+        checked = await self.admin_client.post(f"/api/requests/{item['id']}/check", headers=SAME_ORIGIN)
+        found = (await checked.get_json())["request"]
+        self.assertEqual((found["kind"], found["torrent_id"], found["status"], found["is_free"]),
+                         ("request", "502", "pending", True))
+        self.assertEqual(found["wish"]["hardcover_slug"], "dune")
+        params = app_module.watch_mam_search.await_args.args[0]
+        self.assertEqual((params["tor[text]"], params["tor[main_cat][]"]), ("dune", ["13"]))
+        # Now it's an ordinary request.
+        approve = await self.admin_client.post(f"/api/requests/{item['id']}/approve", json={}, headers=SAME_ORIGIN)
+        self.assertEqual(approve.status_code, 200, await approve.get_data(as_text=True))
+        self.assertEqual(self.add_mock.await_args.args[0]["id"], "502")
+
+    async def test_closing_declining_and_who_can_ask(self):
+        self.assertEqual((await self.ask(title=""))[0], 400)
+        self.assertEqual((await self.ask(main_cat="99"))[0], 400)
+        item = (await self.ask())[1]["request"]
+        resolved = await self.admin_client.post(f"/api/requests/{item['id']}/resolve", json={"note": "On Libby"},
+                                                headers=SAME_ORIGIN)
+        self.assertEqual((await resolved.get_json())["request"]["status"], "resolved")
+        other = (await self.ask(title="Children of Dune"))[1]["request"]
+        declined = await self.admin_client.post(f"/api/requests/{other['id']}/reject", json={}, headers=SAME_ORIGIN)
+        self.assertEqual((await declined.get_json())["request"]["status"], "rejected")
+        # Guests can't.
+        self.app.config.update(AUTH_GUEST_ENABLED=True, AUTH_GUEST_ALLOW_REQUESTS=True)
+        status, _ = await self.ask(client=self.app.test_client())
+        self.assertEqual(status, 403)
+
+    async def test_wishes_count_toward_request_limits(self):
+        self.app.config["AUTH_USER_LIMITS"] = {"days": 7, "requests": 1}
+        self.assertEqual((await self.ask())[0], 201)
+        status, body = await self.ask(title="Children of Dune")
+        self.assertEqual(status, 429)
+        self.assertIn("1 request for a week", body["message"])
+
+    async def test_scheduled_checks_skip_recent_ones(self):
+        item = (await self.ask())[1]["request"]
+        app_module.watch_mam_search.reset_mock()
+        async with self.app.app_context():
+            self.assertEqual(await wishes.check_due(), 0)
+        app_module.watch_mam_search.assert_not_awaited()  # checked when it was created
+        store._get_conn().execute("UPDATE book_requests SET checked_at = ? WHERE id = ?",
+                                  ((store.utc_now() - timedelta(hours=7)).isoformat(), item["id"]))
+        app_module.watch_mam_search.return_value = [dict(mam_result("502", title="Dune", author="Frank Herbert"))]
+        with patch.object(wishes, "PAUSE_BETWEEN_SEARCHES", 0):
+            async with self.app.app_context():
+                self.assertEqual(await wishes.check_due(), 1)
+        self.assertEqual(store.get_request(item["id"])["torrent_id"], "502")
+
+    async def test_hardcover_search(self):
+        class FakeHardcover:
+            async def search(self, query, query_type, per_page):
+                return [{"id": 312460, "title": "Dune", "author_names": ["Frank Herbert"], "release_year": 1965,
+                         "image": {"url": "https://assets.hardcover.app/dune.jpg"}, "slug": "dune",
+                         "series_names": ["Dune"], "has_audiobook": True}]
+
+        with patch.object(app_module, "viewer_hardcover_client", lambda account: (FakeHardcover(), False)):
+            data = await (await self.kid.get("/api/requests/hardcover?q=dune")).get_json()
+        self.assertTrue(data["available"])
+        self.assertEqual(data["books"][0], {
+            "book_id": 312460, "title": "Dune", "authors": ["Frank Herbert"], "year": 1965,
+            "cover": "https://assets.hardcover.app/dune.jpg", "slug": "dune", "series": "Dune",
+            "has_audiobook": True, "has_ebook": False})
+        with patch.object(app_module, "viewer_hardcover_client", lambda account: (None, False)):
+            data = await (await self.kid.get("/api/requests/hardcover?q=dune")).get_json()
+        self.assertEqual(data, {"available": False, "books": []})
+
+
 class PersonalWatchTests(AppAuthTestCase):
     WATCH = {"name": "Klune", "query": "T J Klune", "cost": "ratio", "torrent_category": "secret"}
 
@@ -1122,23 +1245,14 @@ class BookRequestTests(AppAuthTestCase):
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.notify = AsyncMock()
-        book_requests.configure(
-            lookup_torrent=app_module.lookup_mam_torrent,
-            download=app_module.download_requested_torrent,
-            notify=self.notify,
-            announce=app_module.announce_book_request,
-        )
+        self.saved_hooks = dict(book_requests._hooks)
+        book_requests._hooks["notify"] = self.notify
         self.kid = self.add_user("kid")
         self.kid_client = await self.sign_in("kid", self.app.test_client())
         self.remember(tid="201", free=0, title="Wanted Book")
 
     async def asyncTearDown(self):
-        book_requests.configure(
-            lookup_torrent=app_module.lookup_mam_torrent,
-            download=app_module.download_requested_torrent,
-            notify=app_module.broadcast_payload,
-            announce=app_module.announce_book_request,
-        )
+        book_requests._hooks.update(self.saved_hooks)
         await super().asyncTearDown()
 
     async def create(self):
@@ -1247,8 +1361,7 @@ class BookRequestTests(AppAuthTestCase):
     async def test_report_on_an_earlier_request_without_a_fresh_search(self):
         await self.create()
         # MyAnonaMouse can't confirm the torrent any more: the stored request still names the book.
-        book_requests.configure(lookup_torrent=AsyncMock(return_value=None),
-                                download=app_module.download_requested_torrent, notify=self.notify)
+        book_requests._hooks["lookup"] = AsyncMock(return_value=None)
         response = await self.report()
         self.assertEqual(response.status_code, 201, await response.get_data(as_text=True))
         self.assertEqual((await response.get_json())["request"]["title"], "Wanted Book")

@@ -157,6 +157,7 @@ ENDPOINT_CAPABILITIES: dict[str, str] = {
     "downloads_history": CAP_ACCOUNT,  # your own; administrators see everyone's
     "book_requests.create_request": CAP_REQUEST,
     "book_requests.cancel_request": CAP_REQUEST,
+    "book_requests.hardcover_search": CAP_REQUEST,  # finding a book to ask for that isn't on MAM
     # Torrent-client "on completion" hooks.
     "organize_torrent_webhook": WEBHOOK,
 }

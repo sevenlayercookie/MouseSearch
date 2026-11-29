@@ -44,13 +44,14 @@ from clients import get_torrent_client, get_client_display_name, get_available_c
 from hashing import calculate_torrent_hash_from_url, calculate_torrent_hash_from_bytes
 from hardcover.client import HardcoverAPIError, HardcoverClient
 import kindle
-from hardcover.resolver import HardcoverBatchRunner, HardcoverEnrichmentConfig, HardcoverResolver
+from hardcover.resolver import HardcoverBatchRunner, HardcoverEnrichmentConfig, HardcoverResolver, metadata_from_search_candidate
 from watches import runner as watch_runner, store as watch_store
 from watches.routes import watches_bp
 from accounts import book_requests as account_requests, core as accounts, routes as account_routes, store as account_store
 from accounts import oauth as account_oauth, passkeys as account_passkeys
 from accounts import notifications as account_notifications
 from accounts import limits as account_limits
+from accounts import wishes as account_wishes
 from accounts.permissions import content_blocked, content_limits, has_content_limits
 from accounts.permissions import CAP_ADMIN, CAP_DOWNLOAD, CAP_REQUEST, CAP_STATUS, POLICY_UNRESTRICTED, direct_download_decision, has_capability
 
@@ -911,6 +912,16 @@ async def startup():
         app.logger.info("AUTO_BUY_VIP started")
 
     sync_watches_scheduler_job()
+    # Books people asked for that weren't on MAM: each is looked for every few hours.
+    scheduler.add_job(
+        check_wishes_job,
+        'interval',
+        minutes=30,
+        id='wishes_check_job',
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
 
     if not scheduler.running:
         scheduler.start()
@@ -5525,10 +5536,17 @@ async def announce_book_request(event: str, item: dict) -> None:
     )
     who = item.get("username") or "Someone"
     book = item.get("title") or f"torrent {item.get('torrent_id')}"
+    wish = item.get("kind") == "wish"
+    if problem:
+        message = f"{who} reported a problem with '{book}'."
+    elif wish:
+        message = f"{who} asked for '{book}', which isn't on MyAnonaMouse yet. MouseSearch will keep looking."
+    else:
+        message = f"{who} requested '{book}'."
     await account_notifications.notify_admins(
         "new_requests",
         title="Problem reported" if problem else "New book request",
-        message=(f"{who} reported a problem with '{book}'." if problem else f"{who} requested '{book}'.")
+        message=message
                 + (f" Note: {item['note']}" if item.get("note") else ""),
         data={"request_id": item.get("id"), "torrent_id": item.get("torrent_id"), "kind": item.get("kind")},
     )
@@ -5537,11 +5555,64 @@ async def announce_book_request(event: str, item: dict) -> None:
 MAM_MEDIA_TYPE_LABELS = {"13": "Audiobook", "14": "E-book", "15": "Musicology", "16": "Radio"}
 
 account_limits.configure(app.config)
+async def hardcover_book_search(query: str, account: dict) -> list[dict] | None:
+    """Books on Hardcover for "ask for a book that isn't on MAM" (``None`` = Hardcover isn't set up)."""
+    client, _personal = viewer_hardcover_client(account)
+    if client is None:
+        return None
+    try:
+        candidates = await client.search(query, "Book", per_page=10)
+    except Exception as exc:
+        app.logger.warning(f"[REQUESTS] Hardcover search failed: {exc}")
+        return []
+    books = []
+    for candidate in candidates:
+        meta = metadata_from_search_candidate(candidate, "book")
+        if not meta.get("title"):
+            continue
+        books.append({
+            "book_id": meta.get("book_id"),
+            "title": meta["title"],
+            "authors": meta.get("authors") or [],
+            "year": meta.get("release_year"),
+            "cover": meta.get("cover_image") or "",
+            "slug": meta.get("slug") or "",
+            "series": ", ".join(meta.get("series_names") or [])[:200],
+            "has_audiobook": meta.get("has_audiobook"),
+            "has_ebook": meta.get("has_ebook"),
+        })
+    return books
+
+
+async def check_wishes_job() -> None:
+    async with app.app_context():  # the scheduler runs outside one
+        if not accounts.auth_enabled() or not app.config.get("MAM_ID"):
+            return
+        try:
+            await account_wishes.check_due()
+        except Exception as exc:
+            app.logger.warning(f"[WISHES] Check failed: {exc}")
+
+
+async def wish_search(params: dict) -> list[dict]:
+    items = await watch_mam_search(params)
+    vip_active = await mam_vip_active()
+    for item in items:
+        remember_search_result(item, vip_active=vip_active)
+    return items
+
+
 account_requests.configure(
     lookup_torrent=lookup_mam_torrent,
     download=download_requested_torrent,
     notify=broadcast_payload,
     announce=announce_book_request,
+    hardcover_search=hardcover_book_search,
+)
+account_wishes.configure(
+    search=wish_search,
+    snapshot=lambda item: trusted_torrent_snapshot(item, vip_active=bool(item.get("vip_freeleech"))),
+    found=lambda item: account_wishes.tell_found(item, broadcast=broadcast_payload),
 )
     
 @app.route('/calculate_hash', methods=['POST'])
@@ -6669,6 +6740,7 @@ async def mam_search():
             "partials/results.html",
             results=display_results,
             search_id=search_id,
+            search_query=query,
             HARDCOVER_ENRICHMENT_ACTIVE=hardcover_enrichment_is_active(),
             CLIENT_STATUS="CONNECTED" if client_connected else "NOT CONNECTED",
             categories=categories,

@@ -5,6 +5,13 @@
 {% elif not results %}
 <div class="alert alert-warning text-center shadow-sm rounded-3" role="alert">
     No results found. Please try a different search query.
+    {% if AUTH_ENABLED and CURRENT_ACCOUNT and not CURRENT_ACCOUNT.guest and 'request' in CURRENT_ACCOUNT.capabilities and search_query %}
+    <div class="mt-2">
+      <button type="button" class="btn btn-sm btn-outline-primary" data-wish-open data-wish-query="{{ search_query }}">
+        <i class="bi bi-stars me-1"></i>Not on MyAnonaMouse? Ask for it
+      </button>
+    </div>
+    {% endif %}
 </div>
 {% else %}
 {% set type_specific_torrent_categories = TYPE_SPECIFIC_TORRENT_CATEGORIES | default([], true) %}

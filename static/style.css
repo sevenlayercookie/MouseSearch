@@ -1779,3 +1779,7 @@ input:disabled, select:disabled {
     width: 1.75rem;
     height: 1.75rem;
 }
+
+/* Covers of books asked for before they were on MyAnonaMouse */
+.wish-cover { width: 2.5rem; height: 3.6rem; object-fit: cover; flex-shrink: 0; display: inline-block; }
+.min-w-0 { min-width: 0; }

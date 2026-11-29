@@ -8,11 +8,12 @@ freeleech flags. Approving reuses the normal download path.
 from __future__ import annotations
 
 import asyncio
+import re
 from typing import Any, Awaitable, Callable
 
 from quart import Blueprint, current_app, jsonify, request
 
-from . import core, limits, notifications, store
+from . import core, limits, notifications, store, wishes
 from .permissions import CAP_ADMIN, content_blocked, has_capability
 
 book_requests_bp = Blueprint("book_requests", __name__, url_prefix="/api/requests")
@@ -21,13 +22,18 @@ LookupFn = Callable[[str], Awaitable[dict | None]]
 DownloadFn = Callable[..., Awaitable[tuple[dict, int]]]
 NotifyFn = Callable[..., Awaitable[None]]
 
-_hooks: dict[str, Any] = {"lookup": None, "download": None, "notify": None, "announce": None}
+_hooks: dict[str, Any] = {"lookup": None, "download": None, "notify": None, "announce": None, "hardcover_search": None}
 _approval_locks: dict[int, asyncio.Lock] = {}
 
 
-def configure(*, lookup_torrent: LookupFn, download: DownloadFn, notify: NotifyFn, announce: NotifyFn | None = None) -> None:
-    """``announce(event, item)`` tells the outside world (e.g. a webhook) about new requests."""
-    _hooks.update(lookup=lookup_torrent, download=download, notify=notify, announce=announce)
+def configure(*, lookup_torrent: LookupFn, download: DownloadFn, notify: NotifyFn, announce: NotifyFn | None = None,
+              hardcover_search: Callable[[str, dict], Awaitable[list[dict] | None]] | None = None) -> None:
+    """``announce(event, item)`` tells the outside world (e.g. a webhook) about new requests.
+
+    ``hardcover_search(query, account)`` finds books on Hardcover (``None`` = Hardcover isn't set up).
+    """
+    _hooks.update(lookup=lookup_torrent, download=download, notify=notify, announce=announce,
+                  hardcover_search=hardcover_search)
 
 
 def tell_requester(item: dict, title: str, message: str) -> None:
@@ -74,6 +80,11 @@ def public_request(item: dict, *, for_admin: bool) -> dict:
         target = ((requester or {}).get("download_defaults") or {}).get(str(item.get("main_cat") or "")) or {}
         payload["requester_category"] = str(target.get("category") or "")
         payload["requester_destination"] = str(target.get("destination") or "")
+    if item.get("kind") == "wish" or (item.get("payload") or {}).get("wish"):
+        # What was asked for (from Hardcover, or typed in): shown on the card.
+        wish = item.get("payload") if item.get("kind") == "wish" else (item.get("payload") or {}).get("wish")
+        payload["wish"] = {key: (wish or {}).get(key) for key in ("cover", "year", "hardcover_slug", "series")}
+        payload["checked_at"] = item.get("checked_at")
     payload["mine"] = (core.is_guest(account) or item.get("user_id") is not None) and item.get("user_id") == account.get("id")
     if not for_admin:
         payload.pop("decided_by", None)
@@ -114,10 +125,14 @@ async def create_request():
     if account.get("implicit"):
         return _error("Requests need sign-in to be turned on; download directly instead.")
     data = await _json_body()
+    guest = core.is_guest(account)
+    if data.get("kind") == "wish":
+        if guest:
+            return _error("Sign in to ask for a book that isn't on MyAnonaMouse.", 403)
+        return await _create_wish(account, data)
     torrent_id = str(data.get("id") or data.get("torrent_id") or "").strip()
     if not torrent_id.isdigit():
         return _error("Choose a torrent to request.")
-    guest = core.is_guest(account)
     if data.get("kind") == "problem":
         if guest:
             return _error("Sign in to report a problem with a book.", 403)
@@ -153,6 +168,89 @@ async def create_request():
     message = ("Request sent. The administrator will review it." if guest
                else "Request sent. You'll be notified when it's handled.")
     return jsonify({"request": public_request(item, for_admin=False), "message": message}), 201
+
+
+def _clean_url(value) -> str:
+    url = str(value or "").strip()[:500]
+    return url if url.startswith("https://") else ""
+
+
+async def _create_wish(account: dict, data: dict):
+    """Ask for a book that isn't on MyAnonaMouse yet; MouseSearch keeps looking for it."""
+    title = str(data.get("title") or "").strip()
+    if not title:
+        return _error("Say which book you'd like.")
+    main_cat = str(data.get("main_cat") or "").strip()
+    if main_cat not in ("", *wishes.FORMATS):
+        return _error("Choose audiobook, e-book or either.")
+    blocked = limits.request_blocked(account)
+    if blocked:
+        return _error(blocked, 429, reason="limit_reached")
+    hardcover = data.get("hardcover") if isinstance(data.get("hardcover"), dict) else {}
+    slug = str(hardcover.get("slug") or "").strip()
+    try:
+        year = int(hardcover.get("year")) if hardcover.get("year") else None
+    except (TypeError, ValueError):
+        year = None
+    book = {
+        "title": title,
+        "author": str(data.get("author") or "").strip(),
+        "main_cat": main_cat,
+        "payload": {
+            "hardcover_id": hardcover.get("book_id") if str(hardcover.get("book_id") or "").isdigit() else None,
+            "hardcover_slug": slug if re.fullmatch(r"[a-z0-9-]{1,200}", slug) else "",
+            "cover": _clean_url(hardcover.get("cover")),
+            "year": year,
+            "series": str(hardcover.get("series") or "").strip()[:200],
+        },
+    }
+    try:
+        item, created = store.create_wish(account, book, note=str(data.get("note") or ""))
+    except store.AccountError as exc:
+        return _error(str(exc))
+    if not created:
+        return jsonify({"request": public_request(item, for_admin=False),
+                        "message": "You already asked for this; MouseSearch is still looking for it."}), 200
+    current_app.logger.info(f"[REQUESTS] {account['username']} asked for '{item['title']}' (not on MAM)")
+    await _notify({"event": "book-request", "action": "created", "request_id": item["id"]}, admins=True)
+    await _notify({"event": "toast", "type": "info",
+                   "message": f"{account['username']} asked for '{item['title']}' (not on MyAnonaMouse yet)."}, admins=True)
+    announce("book_request", item)
+    current_app.add_background_task(wishes.check_wish, item)  # maybe it's there already
+    return jsonify({"request": public_request(item, for_admin=False),
+                    "message": "Saved. MouseSearch will keep checking MyAnonaMouse and send it for approval when it's there."}), 201
+
+
+@book_requests_bp.route("/hardcover", methods=["GET"])
+async def hardcover_search():
+    """Books on Hardcover matching ``q``, to ask for one that isn't on MyAnonaMouse."""
+    account = core.current_account()
+    if core.is_guest(account):
+        return _error("Sign in to ask for a book that isn't on MyAnonaMouse.", 403)
+    query = str(request.args.get("q") or "").strip()[:200]
+    search = _hooks.get("hardcover_search")
+    if not query:
+        return jsonify({"available": search is not None, "books": []})
+    books = await search(query, account) if search else None
+    if books is None:
+        return jsonify({"available": False, "books": []})
+    return jsonify({"available": True, "books": books})
+
+
+@book_requests_bp.route("/<int:request_id>/check", methods=["POST"])
+async def check_wish_now(request_id: int):
+    """Administrators: look for a wish on MyAnonaMouse right away."""
+    item, error = _load_for_change(request_id)
+    if error:
+        return error
+    if item.get("kind") != "wish" or item["status"] != "pending":
+        return _error("Only books that aren't on MyAnonaMouse yet can be checked.", 409)
+    found = await wishes.check_wish(item)
+    if found:
+        return jsonify({"request": public_request(found, for_admin=True),
+                        "message": f"Found it: '{found['title']}' is waiting for your approval."})
+    return jsonify({"request": public_request(store.get_request(request_id), for_admin=True),
+                    "message": "It isn't on MyAnonaMouse yet."})
 
 
 async def _report_problem(account: dict, torrent_id: str, note: str):
@@ -221,6 +319,8 @@ async def approve_request(request_id: int):
                 return _error(f"This request is already {item['status']}.", 409)
             if item.get("kind") == "problem":
                 return _error("This is a problem report, not a request: mark it resolved instead.", 409)
+            if item.get("kind") == "wish":
+                return _error("This book isn't on MyAnonaMouse yet.", 409)
 
             download = _hooks.get("download")
             if download is None:
@@ -299,22 +399,24 @@ async def resolve_problem(request_id: int):
     item, error = _load_for_change(request_id)
     if error:
         return error
-    if item.get("kind") != "problem":
-        return _error("Only problem reports can be marked resolved.", 409)
+    if item.get("kind") not in ("problem", "wish"):
+        return _error("Only problem reports and books not on MyAnonaMouse can be marked resolved.", 409)
     note = str(data.get("note") or "").strip()[:1000]
     updated = store.update_request(request_id, expected_status="pending", status="resolved",
                                    decided_by=account["username"], decided_at=store.utc_now_iso(),
                                    decision_note=note)
     if updated is None:
-        return _error(f"This report is already {item['status']}.", 409)
+        return _error(f"This is already {item['status']}.", 409)
     if updated.get("user_id"):
         reply = f": {note}" if note else "."
+        if updated.get("kind") == "wish":  # e.g. the administrator got it some other way
+            heading, message = "Request closed", f"Your request for '{updated['title']}' was closed{reply}"
+        else:
+            heading, message = "Problem resolved", f"Your report about '{updated['title']}' was resolved{reply}"
         await _notify({"event": "book-request", "action": "resolved", "request_id": request_id},
                       user_ids={updated["user_id"]})
-        await _notify({"event": "toast", "type": "success",
-                       "message": f"Your report about '{updated['title']}' was resolved{reply}"},
-                      user_ids={updated["user_id"]})
-        tell_requester(updated, "Problem resolved", f"Your report about '{updated['title']}' was resolved{reply}")
+        await _notify({"event": "toast", "type": "success", "message": message}, user_ids={updated["user_id"]})
+        tell_requester(updated, heading, message)
     await _notify({"event": "book-request", "action": "resolved", "request_id": request_id}, admins=True)
     return jsonify({"request": public_request(updated, for_admin=True), "message": "Marked resolved."})
 

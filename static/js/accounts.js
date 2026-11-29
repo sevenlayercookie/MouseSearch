@@ -28,6 +28,12 @@
         resolved: ['text-bg-success', 'Resolved'],
         cancelled: ['text-bg-light', 'Withdrawn'],
     };
+    const WISH_BADGES = {
+        pending: ['text-bg-info', 'Not on MyAnonaMouse yet'],
+        resolved: ['text-bg-success', 'Closed'],
+        rejected: ['text-bg-secondary', 'Declined'],
+        cancelled: ['text-bg-light', 'Cancelled'],
+    };
     const STATUS_BADGES = {
         pending: ['text-bg-warning', 'Waiting for approval'],
         approved: ['text-bg-success', 'Approved'],
@@ -615,8 +621,9 @@
         empty.classList.add('d-none');
         list.innerHTML = items.map((item) => {
             const problem = item.kind === 'problem';
+            const wish = item.kind === 'wish';
             const [badgeClass, badgeText] = (problem && PROBLEM_BADGES[item.status])
-                || STATUS_BADGES[item.status] || ['text-bg-secondary', item.status];
+                || (wish && WISH_BADGES[item.status]) || STATUS_BADGES[item.status] || ['text-bg-secondary', item.status];
             const who = isAdmin ? `<span class="fw-semibold">${escapeHtml(item.username)}</span> · ` : '';
             const free = item.is_free ? '<span class="badge text-bg-success-subtle text-success-emphasis ms-1">Freeleech</span>' : '';
             const type = MEDIA_TYPES[item.main_cat];
@@ -625,7 +632,25 @@
             const decision = item.decision_note ? `<div class="small mt-1 text-body-secondary"><i class="bi bi-reply me-1"></i>${escapeHtml(item.decision_note)}</div>` : '';
             const progress = item.status === 'approved' && item.torrent_hash ? downloadBadge(torrentInfo[item.torrent_hash]) : '';
             let actions = '';
-            if (problem && item.status === 'pending') {
+            if (wish && item.status === 'pending') {
+                const checked = item.checked_at ? `Last checked ${escapeHtml(relativeTime(item.checked_at))}.` : 'Not checked yet.';
+                if (isAdmin) {
+                    actions = `
+                        <div class="small text-body-secondary mt-1">${checked}</div>
+                        <div class="d-flex flex-wrap gap-2 mt-2">
+                          <button type="button" class="btn btn-sm btn-outline-primary" data-request-action="check" data-id="${item.id}">
+                            <i class="bi bi-arrow-repeat me-1"></i>Check MyAnonaMouse now</button>
+                          <button type="button" class="btn btn-sm btn-outline-secondary" data-request-action="search" data-id="${item.id}">
+                            <i class="bi bi-search me-1"></i>Search</button>
+                          <button type="button" class="btn btn-sm btn-outline-success" data-request-action="resolve" data-id="${item.id}"
+                            title="You got it some other way">Close</button>
+                          <button type="button" class="btn btn-sm btn-outline-secondary" data-request-action="reject" data-id="${item.id}">Decline</button>
+                        </div>`;
+                } else if (item.mine) {
+                    actions = `<div class="small text-body-secondary mt-1">${checked} MouseSearch keeps looking.</div>
+                        <div class="mt-2"><button type="button" class="btn btn-sm btn-outline-secondary" data-request-action="cancel" data-id="${item.id}">Cancel request</button></div>`;
+                }
+            } else if (problem && item.status === 'pending') {
                 if (isAdmin) {
                     actions = `
                         <div class="d-flex flex-wrap gap-2 mt-2">
@@ -654,17 +679,32 @@
             } else if (isAdmin) {
                 actions = `<div class="mt-2"><button type="button" class="btn btn-sm btn-link text-body-secondary p-0" data-request-action="delete" data-id="${item.id}">Remove from list</button></div>`;
             }
-            return `
-                <div class="request-item p-3">
-                  <div class="d-flex justify-content-between gap-2">
-                    <a href="#book=${encodeURIComponent(item.torrent_id)}" class="fw-semibold link-body-emphasis request-book-link"
+            const titleLink = wish
+                ? (item.wish?.hardcover_slug
+                    ? `<a href="https://hardcover.app/books/${encodeURIComponent(item.wish.hardcover_slug)}" target="_blank" rel="noopener noreferrer"
+                         class="fw-semibold link-body-emphasis" title="Open on Hardcover">${escapeHtml(item.title)}<i class="bi bi-box-arrow-up-right small ms-1 opacity-50"></i></a>`
+                    : `<span class="fw-semibold">${escapeHtml(item.title)}</span>`)
+                : `<a href="#book=${encodeURIComponent(item.torrent_id)}" class="fw-semibold link-body-emphasis request-book-link"
                        data-open-book="${escapeHtml(item.torrent_id)}" data-title="${escapeHtml(item.title)}"
-                       title="Show book details">${escapeHtml(item.title || `Torrent ${item.torrent_id}`)}<i class="bi bi-box-arrow-up-right small ms-1 opacity-50"></i></a>
+                       title="Show book details">${escapeHtml(item.title || `Torrent ${item.torrent_id}`)}<i class="bi bi-box-arrow-up-right small ms-1 opacity-50"></i></a>`;
+            const cover = item.wish?.cover && /^https:\/\//.test(item.wish.cover)
+                ? `<img src="${escapeHtml(item.wish.cover)}" alt="" class="wish-cover rounded me-2" loading="lazy" referrerpolicy="no-referrer">` : '';
+            const foundLater = !wish && item.wish ? '<div class="small text-success mt-1"><i class="bi bi-stars me-1"></i>Found on MyAnonaMouse after it was asked for.</div>' : '';
+            const wanted = wish ? (MEDIA_TYPES[item.main_cat]?.one || 'Any format') : '';
+            const detailLine = wish
+                ? `${escapeHtml(item.author)}${item.wish?.year ? ` · ${escapeHtml(item.wish.year)}` : ''} · ${escapeHtml(wanted)}`
+                : `${escapeHtml(item.author)}${item.size ? ` · ${escapeHtml(item.size)}` : ''}${typeLabel}${free}`;
+            return `
+                <div class="request-item p-3 d-flex">
+                  ${cover}<div class="flex-grow-1 min-w-0">
+                  <div class="d-flex justify-content-between gap-2">
+                    ${titleLink}
                     <div class="text-nowrap"><span class="badge ${badgeClass}">${escapeHtml(badgeText)}</span>${progress}</div>
                   </div>
-                  <div class="small text-body-secondary">${escapeHtml(item.author)}${item.size ? ` · ${escapeHtml(item.size)}` : ''}${typeLabel}${free}</div>
-                  <div class="small text-body-secondary">${who}${problem ? '<i class="bi bi-flag-fill text-danger me-1"></i>reported a problem' : 'requested'} ${escapeHtml(relativeTime(item.created_at))}${item.decided_at && item.status !== 'pending' ? ` · ${escapeHtml(item.status)} ${escapeHtml(relativeTime(item.decided_at))}` : ''}</div>
-                  ${note}${decision}${actions}
+                  <div class="small text-body-secondary">${detailLine}</div>
+                  <div class="small text-body-secondary">${who}${problem ? '<i class="bi bi-flag-fill text-danger me-1"></i>reported a problem' : (wish ? 'asked for it' : 'requested')} ${escapeHtml(relativeTime(item.created_at))}${item.decided_at && item.status !== 'pending' ? ` · ${escapeHtml(item.status)} ${escapeHtml(relativeTime(item.decided_at))}` : ''}</div>
+                  ${foundLater}${note}${decision}${actions}
+                  </div>
                 </div>`;
         }).join('');
     }
@@ -769,8 +809,21 @@
             if (item) offerProblemReport({ id: item.torrent_id, title: item.title, author: item.author });
             return;
         }
+        if (action === 'search') {
+            const item = requestsCache.find((r) => String(r.id) === String(id));
+            bootstrap.Offcanvas.getOrCreateInstance($('requestsOffcanvas')).hide();
+            const input = $('query');
+            if (item && input) {
+                input.value = [item.title, item.author].filter(Boolean).join(' ');
+                $('search-form')?.requestSubmit();
+            }
+            return;
+        }
         if (action === 'resolve') {
-            const reply = window.prompt('What did you do about it? (optional, shown to whoever reported it)', '');
+            const wishItem = requestsCache.find((r) => String(r.id) === String(id))?.kind === 'wish';
+            const reply = window.prompt(wishItem
+                ? 'Close this request? Add a note for the person who asked (optional), e.g. how they can get it.'
+                : 'What did you do about it? (optional, shown to whoever reported it)', '');
             if (reply === null) return;
             body.note = reply;
         } else if (action === 'approve' || action === 'approve-wedge') {
@@ -839,6 +892,135 @@
             if (data.event === 'book-request') refreshRequests();
         });
         refreshRequests();
+    }
+
+    // ------------------------------------------------------------------ asking for books not on MAM
+    let wishChoice = null;  // the Hardcover book picked, or null for a typed title
+
+    function renderWishChoice() {
+        const box = $('wish-chosen');
+        if (!box) return;
+        box.classList.toggle('d-none', !wishChoice);
+        $('wish-search-area').classList.toggle('d-none', !!wishChoice);
+        if (!wishChoice) { box.innerHTML = ''; return; }
+        const cover = wishChoice.cover ? `<img src="${escapeHtml(wishChoice.cover)}" alt="" class="wish-cover rounded" referrerpolicy="no-referrer">` : '';
+        box.innerHTML = `${cover}<div class="flex-grow-1 min-w-0"><div class="fw-semibold text-truncate">${escapeHtml(wishChoice.title)}</div>
+            <div class="small text-body-secondary text-truncate">${escapeHtml((wishChoice.authors || []).join(', '))}${wishChoice.year ? ` · ${escapeHtml(wishChoice.year)}` : ''}</div></div>
+            <button type="button" class="btn btn-sm btn-link" id="wish-change">Change</button>`;
+    }
+
+    async function searchWishes() {
+        const query = $('wish-query').value.trim();
+        const list = $('wish-results');
+        if (!query) return;
+        list.innerHTML = '<div class="list-group-item small text-body-secondary"><span class="spinner-border spinner-border-sm me-2"></span>Searching Hardcover…</div>';
+        try {
+            const data = await api(`/api/requests/hardcover?q=${encodeURIComponent(query)}`);
+            if (!data.available) {
+                list.innerHTML = '';
+                $('wish-search-hint').textContent = "Hardcover isn't set up, so enter the title and author yourself.";
+                showWishManual(true, query);
+                return;
+            }
+            const books = data.books || [];
+            list.innerHTML = books.length ? books.map((book, index) => `
+                <button type="button" class="list-group-item list-group-item-action d-flex gap-2 align-items-center" data-wish-pick="${index}">
+                  ${book.cover ? `<img src="${escapeHtml(book.cover)}" alt="" class="wish-cover rounded" loading="lazy" referrerpolicy="no-referrer">` : '<span class="wish-cover rounded bg-body-secondary"></span>'}
+                  <span class="min-w-0"><span class="d-block fw-semibold text-truncate">${escapeHtml(book.title)}</span>
+                  <span class="d-block small text-body-secondary text-truncate">${escapeHtml((book.authors || []).join(', '))}${book.year ? ` · ${escapeHtml(book.year)}` : ''}${book.series ? ` · ${escapeHtml(book.series)}` : ''}</span></span>
+                </button>`).join('')
+                : '<div class="list-group-item small text-body-secondary">Nothing on Hardcover matches. Try other words, or enter it yourself.</div>';
+            list._books = books;
+        } catch (error) {
+            list.innerHTML = `<div class="list-group-item small text-danger">${escapeHtml(error.message)}</div>`;
+        }
+    }
+
+    function showWishManual(show, title = '') {
+        $('wish-manual').classList.toggle('d-none', !show);
+        $('wish-manual-toggle').classList.toggle('d-none', show);
+        if (show && title && !$('wish-title').value) $('wish-title').value = title;
+    }
+
+    function openWishDialog(query = '') {
+        const modal = $('wishModal');
+        if (!modal) return;
+        wishChoice = null;
+        $('wish-form').reset();
+        $('wish-results').innerHTML = '';
+        $('wish-search-hint').textContent = 'Find it on Hardcover, or enter it yourself below.';
+        showError($('wish-error'), '');
+        showWishManual(false);
+        renderWishChoice();
+        $('wish-query').value = query;
+        bootstrap.Offcanvas.getInstance($('requestsOffcanvas'))?.hide();
+        bootstrap.Modal.getOrCreateInstance(modal).show();
+        if (query) searchWishes();
+    }
+
+    async function submitWish(event) {
+        event.preventDefault();
+        const manual = !$('wish-manual').classList.contains('d-none');
+        const body = {
+            kind: 'wish',
+            main_cat: document.querySelector('input[name="wish-format"]:checked')?.value || '',
+            note: $('wish-note').value.trim(),
+        };
+        if (wishChoice) {
+            body.title = wishChoice.title;
+            body.author = (wishChoice.authors || []).join(', ');
+            body.hardcover = { book_id: wishChoice.book_id, slug: wishChoice.slug, cover: wishChoice.cover, year: wishChoice.year, series: wishChoice.series };
+        } else if (manual) {
+            body.title = $('wish-title').value.trim();
+            body.author = $('wish-author').value.trim();
+        }
+        if (!body.title) {
+            showError($('wish-error'), 'Pick a book from the list, or enter its title.');
+            return;
+        }
+        const submit = $('wish-submit');
+        setBusy(submit, true);
+        try {
+            const data = await api('/api/requests', { method: 'POST', body });
+            toast(data.message, 'success');
+            bootstrap.Modal.getOrCreateInstance($('wishModal')).hide();
+            refreshRequests();
+        } catch (error) {
+            showError($('wish-error'), error.message);
+        } finally {
+            setBusy(submit, false);
+        }
+    }
+
+    function initWishes() {
+        if (!$('wishModal')) return;
+        document.addEventListener('click', (event) => {
+            const opener = event.target.closest('[data-wish-open]');
+            if (opener) {
+                event.preventDefault();
+                openWishDialog(opener.dataset.wishQuery || '');
+            }
+        });
+        $('wish-search-button').addEventListener('click', searchWishes);
+        $('wish-query').addEventListener('keydown', (event) => {
+            if (event.key === 'Enter') { event.preventDefault(); searchWishes(); }
+        });
+        $('wish-results').addEventListener('click', (event) => {
+            const pick = event.target.closest('[data-wish-pick]');
+            if (!pick) return;
+            wishChoice = $('wish-results')._books?.[Number(pick.dataset.wishPick)] || null;
+            showWishManual(false);
+            renderWishChoice();
+        });
+        $('wish-chosen').addEventListener('click', (event) => {
+            if (event.target.closest('#wish-change')) { wishChoice = null; renderWishChoice(); }
+        });
+        $('wish-manual-toggle').addEventListener('click', () => {
+            wishChoice = null;
+            renderWishChoice();
+            showWishManual(true, $('wish-query').value.trim());
+        });
+        $('wish-form').addEventListener('submit', submitWish);
     }
 
     // ------------------------------------------------------------------ usage limits
@@ -2061,6 +2243,7 @@
         initHardcoverLink();
         initRequestFlow();
         initRequestsPanel();
+        initWishes();
         initDownloadsPanel();
         initAdmin();
     });
