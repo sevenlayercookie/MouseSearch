@@ -358,6 +358,10 @@ async def run_watch(watch: dict, *, dry_run: bool, budget: Budget, client_mids: 
                 summary["errors"] += 1
                 store.log_event(watch_id, "error", mam_id=mam_id, title=title, detail=result["error"])
                 continue
+            if result.get("waiting"):  # e.g. the owner's request limit: try again next run
+                entry["action"], entry["detail"] = "waiting", result["waiting"]
+                summary["deferred"] += 1
+                continue
             entry["action"], entry["detail"] = "request", "requested for approval"
             summary["requested"] += 1
             store.mark_seen(watch_id, [(mam_id, title)])

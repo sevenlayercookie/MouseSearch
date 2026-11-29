@@ -209,6 +209,9 @@ ADDED_COLUMNS = {
         "content_limits": "TEXT NOT NULL DEFAULT '{}'",
         # Personal notifications (accounts/notifications.py): service, url, token, events.
         "notifications": "TEXT NOT NULL DEFAULT '{}'",
+        # Set by administrators: this user's own request/download limits (accounts/limits.py);
+        # {} or custom=false = the limits for every user.
+        "usage_limits": "TEXT NOT NULL DEFAULT '{}'",
     },
     "user_identities": {
         # What to show for a linked sign-in, e.g. the provider's email address.
@@ -286,7 +289,7 @@ def _user_from_row(row: sqlite3.Row | None) -> dict | None:
     user = dict(row)
     user["enabled"] = bool(user["enabled"])
     user["has_password"] = bool(user.get("password_hash"))
-    for key in ("prefs", "download_defaults", "content_limits", "notifications"):
+    for key in ("prefs", "download_defaults", "content_limits", "notifications", "usage_limits"):
         try:
             value = json.loads(user.get(key) or "{}")
         except (TypeError, ValueError):
@@ -315,6 +318,7 @@ def public_user(user: dict | None) -> dict | None:
         "avatar_version": user.get("avatar_version") or None,
         "download_defaults": user.get("download_defaults") or {},
         "content_limits": user.get("content_limits") or {},
+        "usage_limits": user.get("usage_limits") or {},
     }
 
 
@@ -589,6 +593,42 @@ def set_content_limits(user_id, data: dict) -> dict:
         if cursor.rowcount == 0:
             raise AccountError("User not found.")
     return cleaned
+
+
+# --------------------------------------------------------------------------- usage limits
+def set_usage_limits(user_id, data: dict) -> None:
+    """``data`` is already validated (``limits.normalize`` plus ``custom``)."""
+    with _lock:
+        conn = _get_conn()
+        cursor = conn.execute("UPDATE users SET usage_limits = ? WHERE id = ?", (json.dumps(data or {}), int(user_id)))
+        conn.commit()
+        if cursor.rowcount == 0:
+            raise AccountError("User not found.")
+
+
+def request_times(user_id, since: datetime) -> list[str]:
+    """When ``user_id`` made requests since ``since`` (oldest first), not counting ones they cancelled."""
+    with _lock:
+        rows = _get_conn().execute(
+            "SELECT created_at FROM book_requests WHERE user_id = ? AND kind = 'request' AND status != 'cancelled' "
+            "AND created_at >= ? ORDER BY created_at",
+            (int(user_id), since.isoformat()),
+        ).fetchall()
+    return [row[0] for row in rows]
+
+
+def download_usage(user_id, since: datetime) -> list[tuple[str, int]]:
+    """``(created_at, size_bytes)`` of downloads made directly for ``user_id`` since ``since``, oldest first.
+
+    Approved requests aren't included: an administrator chose to download those.
+    """
+    with _lock:
+        rows = _get_conn().execute(
+            "SELECT created_at, size_bytes FROM downloads WHERE user_id = ? AND source IN ('direct', 'watch') "
+            "AND created_at >= ? ORDER BY created_at",
+            (int(user_id), since.isoformat()),
+        ).fetchall()
+    return [(row[0], int(row[1] or 0)) for row in rows]
 
 
 # --------------------------------------------------------------------------- Send to Kindle

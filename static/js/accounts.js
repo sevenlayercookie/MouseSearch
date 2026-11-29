@@ -841,6 +841,53 @@
         refreshRequests();
     }
 
+    // ------------------------------------------------------------------ usage limits
+    const PERIOD_TEXT = { 1: 'a day', 7: 'a week', 30: 'a month' };
+
+    function fillLimitFields(prefix, limits) {
+        const value = (v) => (v === null || v === undefined ? '' : String(v));
+        if (!$(`${prefix}-days`)) return;
+        $(`${prefix}-days`).value = String(limits?.days || 7);
+        ['requests', 'downloads', 'gigabytes'].forEach((key) => { $(`${prefix}-${key}`).value = value(limits?.[key]); });
+    }
+
+    function collectLimitFields(prefix) {
+        const value = (key) => {
+            const raw = $(`${prefix}-${key}`).value.trim();
+            return raw === '' ? null : Number(raw);
+        };
+        return { days: Number($(`${prefix}-days`).value), requests: value('requests'), downloads: value('downloads'), gigabytes: value('gigabytes') };
+    }
+
+    function describeLimits(limits) {
+        if (!limits) return 'none';
+        const parts = [];
+        if (limits.requests !== null && limits.requests !== undefined) parts.push(`${limits.requests} request${limits.requests === 1 ? '' : 's'}`);
+        if (limits.downloads !== null && limits.downloads !== undefined) parts.push(`${limits.downloads} download${limits.downloads === 1 ? '' : 's'}`);
+        if (limits.gigabytes !== null && limits.gigabytes !== undefined) parts.push(`${limits.gigabytes} GB`);
+        return parts.length ? `${parts.join(', ')} ${PERIOD_TEXT[limits.days] || ''}` : 'none';
+    }
+
+    function describeUsage(usage) {
+        if (!usage) return '';
+        const part = (entry, one, many, unit = '') => {
+            if (entry.limit === null || entry.limit === undefined) return '';
+            return `${entry.used}${unit} of ${entry.limit}${unit} ${entry.limit === 1 && !unit ? one : many}`;
+        };
+        const parts = [part(usage.requests, 'request', 'requests'), part(usage.downloads, 'download', 'downloads'),
+            part(usage.gigabytes, '', 'downloaded', ' GB')].filter(Boolean);
+        const span = { 1: 'the last day', 7: 'the last 7 days', 30: 'the last 30 days' }[usage.days] || 'this period';
+        return parts.length ? `Used in ${span}: ${parts.join(' · ')}.` : '';
+    }
+
+    function renderOwnLimits(usage) {
+        const box = $('downloads-limits');
+        if (!box) return;
+        const text = describeUsage(usage);
+        box.classList.toggle('d-none', !text);
+        box.innerHTML = text ? `<div class="alert alert-secondary small py-2 mb-0"><i class="bi bi-speedometer2 me-1"></i>${escapeHtml(text)}</div>` : '';
+    }
+
     // ------------------------------------------------------------------ download history
     const SOURCE_TEXT = { direct: 'Downloaded', request: 'Requested', watch: 'Found by a watch' };
     let downloadsItems = [];
@@ -928,7 +975,7 @@
             downloadsItems = more ? downloadsItems.concat(data.downloads || []) : (data.downloads || []);
             $('downloads-more')?.classList.toggle('d-none', !data.more);
             renderDownloads();
-            if (typeof window.MouseSearchRenderLimits === 'function') window.MouseSearchRenderLimits(data.limits);
+            renderOwnLimits(data.limits);
         } catch (error) {
             list.innerHTML = `<div class="p-3 small text-danger">${escapeHtml(error.message)}</div>`;
         }
@@ -1015,6 +1062,7 @@
         $('auth-guest-allow-downloads').checked = !!s.AUTH_GUEST_DOWNLOAD_POLICY;
         $('auth-guest-freeleech-only').checked = s.AUTH_GUEST_DOWNLOAD_POLICY !== 'unrestricted';
         $('auth-guest-downloads').value = s.AUTH_GUEST_DOWNLOADS_PER_HOUR;
+        fillLimitFields('auth-user-limits', s.AUTH_USER_LIMITS);
         syncGuestFields();
     }
 
@@ -1321,6 +1369,7 @@
         renderUserHardcover(isNew ? null : user);
         renderUserTargets(isNew ? {} : (user.download_defaults || {}));
         renderUserLimits(isNew ? {} : (user.content_limits || {}));
+        renderUserUsage(isNew ? null : user);
         $('user-edit-enabled').checked = isNew ? true : !!user.enabled;
         const isSelf = !isNew && user.id === usersData.current_user_id;
         $('user-edit-enabled-row').classList.toggle('d-none', isNew || isSelf);
@@ -1400,6 +1449,25 @@
         $('user-edit-limits-section').open = flags.size > 0 || hidden.size > 0;
     }
 
+    function renderUserUsage(user) {
+        const setting = user?.usage_limits || { custom: false };
+        const role = user?.role || $('user-edit-role')?.value;
+        $('user-edit-usage-custom').checked = !!setting.custom;
+        fillLimitFields('user-usage', setting.custom ? setting : (authSettings?.settings.AUTH_USER_LIMITS || null));
+        $('user-edit-usage-fields').classList.toggle('d-none', !setting.custom);
+        $('user-edit-usage-default').textContent = `The limits for every user: ${describeLimits(authSettings?.settings.AUTH_USER_LIMITS)}.`;
+        $('user-edit-usage-default').classList.toggle('d-none', !!setting.custom);
+        const used = describeUsage(user?.usage);
+        $('user-edit-usage').textContent = role === 'admin' ? 'Administrators have no limits.' : (used || '');
+        $('user-edit-usage').classList.toggle('d-none', !(role === 'admin' || used));
+        $('user-edit-usage-section').open = !!setting.custom;
+    }
+
+    function collectUserUsage() {
+        if (!$('user-edit-usage-custom').checked) return { custom: false };
+        return { custom: true, ...collectLimitFields('user-usage') };
+    }
+
     function collectUserLimits() {
         return {
             hide_flags: [...document.querySelectorAll('#user-edit-limit-flags input:checked')].map((box) => Number(box.value)),
@@ -1463,6 +1531,7 @@
                 $('user-edit-proxy-subject').value = '';
                 await api(`/api/users/${data.user.id}/download-defaults`, { method: 'PUT', body: { download_defaults: collectUserTargets() } });
                 await api(`/api/users/${data.user.id}/content-limits`, { method: 'PUT', body: { content_limits: collectUserLimits() } });
+                await api(`/api/users/${data.user.id}/usage-limits`, { method: 'PUT', body: { usage_limits: collectUserUsage() } });
                 await saveUserHardcover(data.user.id);
                 toast(data.message, 'success');
             } else {
@@ -1472,6 +1541,7 @@
                 if (proxySubject) await api(`/api/users/${id}/identities`, { method: 'POST', body: { subject: proxySubject } });
                 await api(`/api/users/${id}/download-defaults`, { method: 'PUT', body: { download_defaults: collectUserTargets() } });
                 await api(`/api/users/${id}/content-limits`, { method: 'PUT', body: { content_limits: collectUserLimits() } });
+                await api(`/api/users/${id}/usage-limits`, { method: 'PUT', body: { usage_limits: collectUserUsage() } });
                 await saveUserHardcover(id);
                 toast(`Saved ${fields.username}.`, 'success');
             }
@@ -1507,6 +1577,7 @@
             AUTH_GUEST_REQUESTS_PER_HOUR: $('auth-guest-requests').value,
             AUTH_GUEST_DOWNLOAD_POLICY: guestDownloadPolicy(),
             AUTH_GUEST_DOWNLOADS_PER_HOUR: $('auth-guest-downloads').value,
+            AUTH_USER_LIMITS: collectLimitFields('auth-user-limits'),
         };
         if (body.AUTH_GUEST_ENABLED && !authSettings?.settings.AUTH_GUEST_ENABLED
             && !window.confirm('Turn on guest access?\n\nAnyone who can reach MouseSearch will be able to search MyAnonaMouse '
@@ -1623,6 +1694,11 @@
         });
 
         $('user-edit-form')?.addEventListener('submit', saveUser);
+        $('user-edit-usage-custom')?.addEventListener('change', (event) => {
+            const custom = event.target.checked;
+            $('user-edit-usage-fields').classList.toggle('d-none', !custom);
+            $('user-edit-usage-default').classList.toggle('d-none', custom);
+        });
         $('user-edit-role')?.addEventListener('change', updateRoleHelp);
         $('user-edit-delete')?.addEventListener('click', async () => {
             const id = $('user-edit-id').value;

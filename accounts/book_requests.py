@@ -12,7 +12,7 @@ from typing import Any, Awaitable, Callable
 
 from quart import Blueprint, current_app, jsonify, request
 
-from . import core, notifications, store
+from . import core, limits, notifications, store
 from .permissions import CAP_ADMIN, content_blocked, has_capability
 
 book_requests_bp = Blueprint("book_requests", __name__, url_prefix="/api/requests")
@@ -129,6 +129,9 @@ async def create_request():
         message = ("Someone already requested this; it's waiting for approval." if guest
                    else "You already requested this; it's waiting for approval.")
         return jsonify({"request": public_request(existing, for_admin=False), "message": message}), 200
+    blocked = "" if guest else limits.request_blocked(account)
+    if blocked:
+        return _error(blocked, 429, reason="limit_reached")
     if guest:
         wait = core.guest_request_limit.take(core.guest_limit("AUTH_GUEST_REQUESTS_PER_HOUR"))
         if wait:

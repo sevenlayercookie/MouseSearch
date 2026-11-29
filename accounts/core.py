@@ -78,6 +78,8 @@ CONFIG_DEFAULTS: dict[str, Any] = {
     # Guest downloads: "" (none), "freeleech" (freeleech books only) or "unrestricted".
     "AUTH_GUEST_DOWNLOAD_POLICY": "",
     "AUTH_GUEST_DOWNLOADS_PER_HOUR": 5,
+    # Requests and downloads each user may make in a rolling period (accounts/limits.py); {} = none.
+    "AUTH_USER_LIMITS": {},
 }
 GUEST_LIMIT_MAX = 1000
 GUEST_LIMIT_KEYS = ("AUTH_GUEST_SEARCHES_PER_HOUR", "AUTH_GUEST_REQUESTS_PER_HOUR", "AUTH_GUEST_DOWNLOADS_PER_HOUR")

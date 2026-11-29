@@ -50,6 +50,7 @@ from watches.routes import watches_bp
 from accounts import book_requests as account_requests, core as accounts, routes as account_routes, store as account_store
 from accounts import oauth as account_oauth, passkeys as account_passkeys
 from accounts import notifications as account_notifications
+from accounts import limits as account_limits
 from accounts.permissions import content_blocked, content_limits, has_content_limits
 from accounts.permissions import CAP_ADMIN, CAP_DOWNLOAD, CAP_REQUEST, CAP_STATUS, POLICY_UNRESTRICTED, direct_download_decision, has_capability
 
@@ -5297,6 +5298,12 @@ async def add_torrent_for_member(incoming: dict, account: dict) -> tuple[dict, i
     if not allowed:
         return request_required_response(account, reason, torrent["id"])
     guest = accounts.is_guest(account)
+    blocked = "" if guest else account_limits.download_blocked(
+        account, int(parse_size_to_gb(torrent.get("size")) * 1024 ** 3))
+    if blocked:
+        if has_capability(account, CAP_REQUEST):
+            return request_required_response(account, f"{blocked} You can request it instead.", torrent["id"])
+        return {"error": blocked, "status": "limit_reached"}, 429
     if guest:
         wait = accounts.guest_download_limit.take(accounts.guest_limit("AUTH_GUEST_DOWNLOADS_PER_HOUR"))
         if wait:
@@ -5387,7 +5394,9 @@ async def downloads_history():
     more = len(items) > limit
     items = items[:limit]
     status = await torrent_progress_for([item.get("torrent_hash") for item in items])
+    own = user_id is not None and user_id == account.get("id")
     return jsonify({
+        "limits": account_limits.summary(account_store.get_user(user_id)) if own else None,
         "downloads": [public_download(item, for_admin=admin, status=status.get(item.get("torrent_hash") or ""))
                       for item in items],
         "is_admin": admin,
@@ -5527,6 +5536,7 @@ async def announce_book_request(event: str, item: dict) -> None:
 
 MAM_MEDIA_TYPE_LABELS = {"13": "Audiobook", "14": "E-book", "15": "Musicology", "16": "Radio"}
 
+account_limits.configure(app.config)
 account_requests.configure(
     lookup_torrent=lookup_mam_torrent,
     download=download_requested_torrent,
@@ -8098,8 +8108,9 @@ def watch_owner_action(owner: dict, item: dict) -> str | None:
     """What a user's watch does with a match: download it, request it, or skip it ("hidden")."""
     if content_blocked(owner, item):
         return "hidden"
-    if item.get("is_free") and has_capability(owner, CAP_DOWNLOAD) and direct_download_decision(owner, is_free=True)[0]:
-        return "download"
+    if item.get("is_free") and has_capability(owner, CAP_DOWNLOAD) and direct_download_decision(owner, is_free=True)[0] \
+            and not account_limits.download_blocked(owner, int(parse_size_to_gb(item.get("size")) * 1024 ** 3)):
+        return "download"  # over their download limit, it becomes a request instead
     if has_capability(owner, CAP_REQUEST):
         return "request"
     return None
@@ -8119,6 +8130,9 @@ async def watch_request(owner: dict, item: dict, watch: dict) -> dict:
         return {"error": "MAM result without an id"}
     if account_store.find_open_request(owner["id"], torrent["id"]):
         return {"status": "exists"}
+    blocked = account_limits.request_blocked(owner)
+    if blocked:
+        return {"waiting": "their request limit is reached"}
     created = account_store.create_request(owner, {**torrent, "payload": torrent},
                                            note=f"Found by their watch '{watch.get('name')}'.")
     await broadcast_payload({"event": "book-request", "action": "created", "request_id": created["id"]}, admins=True)

@@ -1213,6 +1213,53 @@
             <div class="accordion-item">
               <h2 class="accordion-header">
                 <button class="accordion-button collapsed fw-semibold" type="button" data-bs-toggle="collapse"
+                  data-bs-target="#authLimitsCollapse" aria-expanded="false" aria-controls="authLimitsCollapse">
+                  <i class="bi bi-speedometer2 me-2 text-primary"></i>Limits for users
+                </button>
+              </h2>
+              <div id="authLimitsCollapse" class="accordion-collapse collapse">
+                <div class="accordion-body">
+                  <p class="small text-body-secondary mb-2">
+                    How much each user can request and download in a rolling period. Leave a box blank for no limit.
+                    Administrators have no limits, and you can give someone their own in their account.
+                    Requests you approve don't count toward downloads; a user over their download limit can request instead.
+                  </p>
+                  <div class="row g-2">
+                    <div class="col-sm-6">
+                      <div class="form-floating">
+                        <select class="form-select" id="auth-user-limits-days">
+                          <option value="1">Each day</option>
+                          <option value="7">Each week</option>
+                          <option value="30">Each month</option>
+                        </select>
+                        <label for="auth-user-limits-days">Period (rolling)</label>
+                      </div>
+                    </div>
+                    <div class="col-sm-6">
+                      <div class="form-floating">
+                        <input type="number" class="form-control" id="auth-user-limits-requests" min="0" step="1" placeholder="No limit">
+                        <label for="auth-user-limits-requests">Requests</label>
+                      </div>
+                    </div>
+                    <div class="col-sm-6">
+                      <div class="form-floating">
+                        <input type="number" class="form-control" id="auth-user-limits-downloads" min="0" step="1" placeholder="No limit">
+                        <label for="auth-user-limits-downloads">Downloads</label>
+                      </div>
+                    </div>
+                    <div class="col-sm-6">
+                      <div class="form-floating">
+                        <input type="number" class="form-control" id="auth-user-limits-gigabytes" min="0" step="0.1" placeholder="No limit">
+                        <label for="auth-user-limits-gigabytes">Gigabytes downloaded</label>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="accordion-item">
+              <h2 class="accordion-header">
+                <button class="accordion-button collapsed fw-semibold" type="button" data-bs-toggle="collapse"
                   data-bs-target="#authProvidersCollapse" aria-expanded="false" aria-controls="authProvidersCollapse">
                   <i class="bi bi-key me-2 text-primary"></i>Sign-in providers
                 </button>

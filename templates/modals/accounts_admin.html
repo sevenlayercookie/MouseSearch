@@ -109,6 +109,49 @@
           <div class="form-text">Ctrl/Cmd-click to choose several. Flags depend on uploaders tagging their torrents.</div>
         </details>
 
+        <details class="border rounded p-2 mb-3" id="user-edit-usage-section">
+          <summary class="small fw-semibold">Request and download limits</summary>
+          <div class="small text-body-secondary mt-2 mb-2" id="user-edit-usage"></div>
+          <div class="form-check form-switch mb-2">
+            <input class="form-check-input" type="checkbox" role="switch" id="user-edit-usage-custom">
+            <label class="form-check-label small" for="user-edit-usage-custom">Give this user their own limits</label>
+          </div>
+          <div class="form-text mb-2" id="user-edit-usage-default"></div>
+          <div id="user-edit-usage-fields" class="d-none">
+            <div class="row g-2">
+                    <div class="col-sm-6">
+                      <div class="form-floating">
+                        <select class="form-select" id="user-usage-days">
+                          <option value="1">Each day</option>
+                          <option value="7">Each week</option>
+                          <option value="30">Each month</option>
+                        </select>
+                        <label for="user-usage-days">Period (rolling)</label>
+                      </div>
+                    </div>
+                    <div class="col-sm-6">
+                      <div class="form-floating">
+                        <input type="number" class="form-control" id="user-usage-requests" min="0" step="1" placeholder="No limit">
+                        <label for="user-usage-requests">Requests</label>
+                      </div>
+                    </div>
+                    <div class="col-sm-6">
+                      <div class="form-floating">
+                        <input type="number" class="form-control" id="user-usage-downloads" min="0" step="1" placeholder="No limit">
+                        <label for="user-usage-downloads">Downloads</label>
+                      </div>
+                    </div>
+                    <div class="col-sm-6">
+                      <div class="form-floating">
+                        <input type="number" class="form-control" id="user-usage-gigabytes" min="0" step="0.1" placeholder="No limit">
+                        <label for="user-usage-gigabytes">Gigabytes downloaded</label>
+                      </div>
+                    </div>
+                  </div>
+            <div class="form-text">Blank means no limit. Administrators have no limits.</div>
+          </div>
+        </details>
+
         <div class="form-check form-switch" id="user-edit-enabled-row">
           <input class="form-check-input" type="checkbox" role="switch" id="user-edit-enabled" checked>
           <label class="form-check-label" for="user-edit-enabled">Account enabled</label>

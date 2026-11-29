@@ -15,7 +15,7 @@ from quart import Blueprint, current_app, g, jsonify, redirect, render_template,
 
 from datetime import timedelta
 
-from . import core, notifications, oauth, store
+from . import core, limits, notifications, oauth, store
 from .permissions import (
     DOWNLOAD_POLICIES,
     POLICY_LABELS,
@@ -374,6 +374,8 @@ def _user_payload(user: dict) -> dict:
     payload["identities"] = user.get("identities", [])
     payload["active_sessions"] = user.get("active_sessions", 0)
     payload["avatar_url"] = core.avatar_url(user)
+    payload["usage_limits"] = limits.user_setting(user)
+    payload["usage"] = limits.summary(user)
     return payload
 
 
@@ -440,6 +442,20 @@ async def set_user_content_limits(user_id: int):
     except store.AccountError as exc:
         return _error(str(exc), 404)
     return jsonify({"status": "success", "content_limits": limits})
+
+
+@accounts_bp.route("/api/users/<int:user_id>/usage-limits", methods=["PUT"])
+async def set_user_usage_limits(user_id: int):
+    """This user's own request/download limits, or (``custom: false``) the limits for every user."""
+    data = await _json_body()
+    raw = data.get("usage_limits") if isinstance(data.get("usage_limits"), dict) else data
+    try:
+        setting = {"custom": True, **limits.normalize(raw)} if raw.get("custom") else {}
+        store.set_usage_limits(user_id, setting)
+    except (limits.LimitError, store.AccountError) as exc:
+        return _error(str(exc), 404 if "not found" in str(exc) else 400)
+    user = store.get_user(user_id)
+    return jsonify({"usage_limits": limits.user_setting(user), "usage": limits.summary(user)})
 
 
 @accounts_bp.route("/api/users/<int:user_id>/password", methods=["POST"])
@@ -554,6 +570,7 @@ def _settings_payload() -> dict:
     payload["AUTH_GUEST_DOWNLOAD_POLICY"] = core.guest_download_policy()
     for key in core.GUEST_LIMIT_KEYS:
         payload[key] = core.guest_limit(key)
+    payload["AUTH_USER_LIMITS"] = limits.default_limits()
     return {
         "detected_public_url": _detected_public_url(),
         "settings": payload,
@@ -638,6 +655,11 @@ def _validate_settings(data: dict) -> dict:
             raise store.AccountError(f"Guest {what} per hour must be between 0 and {core.GUEST_LIMIT_MAX}.")
         changes[key] = limit
 
+    if "AUTH_USER_LIMITS" in data:
+        try:
+            changes["AUTH_USER_LIMITS"] = limits.normalize(data["AUTH_USER_LIMITS"])
+        except limits.LimitError as exc:
+            raise store.AccountError(f"Limits for users: {exc}")
     proxy_on = changes.get("AUTH_PROXY_ENABLED", core._bool(current_app.config.get("AUTH_PROXY_ENABLED")))
     networks = changes.get("AUTH_PROXY_TRUSTED_NETWORKS", current_app.config.get("AUTH_PROXY_TRUSTED_NETWORKS"))
     if proxy_on and not core.split_list(networks):

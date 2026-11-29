@@ -726,7 +726,7 @@ class PersonalNotificationTests(AppAuthTestCase):
         self.assertEqual([r.content.decode() for r in self.sent], ["'Free Book' finished downloading."])
 
 
-class DownloadHistoryTests(AppAuthTestCase):
+class RecordingDownloadsTestCase(AppAuthTestCase):
     """The real ``add_torrent_to_client`` wrapper (which records the history) around a fake client add."""
 
     async def asyncSetUp(self):
@@ -742,6 +742,9 @@ class DownloadHistoryTests(AppAuthTestCase):
         response = await client.get(f"/api/downloads{query}")
         self.assertEqual(response.status_code, 200, await response.get_data(as_text=True))
         return (await response.get_json())["downloads"]
+
+
+class DownloadHistoryTests(RecordingDownloadsTestCase):
 
     async def test_everyone_sees_their_own_and_admins_see_all(self):
         kid = self.add_user("kid", policy="freeleech")
@@ -792,6 +795,111 @@ class DownloadHistoryTests(AppAuthTestCase):
         rest = await (await self.admin_client.get(f"/api/downloads?before={first['downloads'][-1]['id']}")).get_json()
         self.assertEqual(([d["title"] for d in rest["downloads"]], rest["more"]),
                          ([f"Book {n}" for n in range(4, -1, -1)], False))
+
+
+class UsageLimitTests(RecordingDownloadsTestCase):
+    def remember_sized(self, tid, size, *, free=1):
+        app_module.remember_search_result(dict(mam_result(tid, free=free, title=f"Book {tid}"), size=size), vip_active=False)
+
+    async def download(self, client, tid):
+        response = await client.post("/client/add", json={"id": tid}, headers=SAME_ORIGIN)
+        return response.status_code, await response.get_json()
+
+    async def test_the_limits_for_every_user(self):
+        self.app.config["AUTH_USER_LIMITS"] = {"days": 7, "downloads": 1, "requests": 1}
+        self.add_user("kid", policy="freeleech")
+        client = await self.sign_in("kid")
+        for tid in ("101", "102", "103"):
+            self.remember_sized(tid, "300 MiB")
+        self.assertEqual((await self.download(client, "101"))[0], 200)
+        status, body = await self.download(client, "102")
+        # Over the limit, they can still ask for it.
+        self.assertEqual((status, body["status"]), (403, "request_required"))
+        self.assertIn("used your 1 download for a week", body["message"])
+        self.assertIn("about 7 days", body["message"])
+        first = await client.post("/api/requests", json={"id": "102"}, headers=SAME_ORIGIN)
+        self.assertEqual(first.status_code, 201)
+        second = await client.post("/api/requests", json={"id": "103"}, headers=SAME_ORIGIN)
+        self.assertEqual(second.status_code, 429)
+        self.assertIn("1 request for a week", (await second.get_json())["message"])
+        # Cancelling one gives it back.
+        await client.post(f"/api/requests/{(await first.get_json())['request']['id']}/cancel", headers=SAME_ORIGIN)
+        self.assertEqual((await client.post("/api/requests", json={"id": "103"}, headers=SAME_ORIGIN)).status_code, 201)
+        # What they've used shows in My downloads.
+        mine = await (await client.get("/api/downloads")).get_json()
+        self.assertEqual(mine["limits"]["downloads"], {"limit": 1, "used": 1})
+        self.assertEqual(mine["limits"]["requests"], {"limit": 1, "used": 1})
+        # Administrators have none.
+        self.remember_sized("104", "300 MiB")
+        self.assertEqual((await self.download(self.admin_client, "104"))[0], 200)
+        self.assertIsNone((await (await self.admin_client.get(f"/api/downloads?user={self.admin['id']}")).get_json())["limits"])
+
+    async def test_gigabytes_and_old_downloads_age_out(self):
+        self.app.config["AUTH_USER_LIMITS"] = {"days": 1, "gigabytes": 1}
+        kid = self.add_user("kid", policy="freeleech")
+        client = await self.sign_in("kid")
+        self.remember_sized("101", "700 MiB")
+        self.remember_sized("102", "700 MiB")
+        self.remember_sized("103", "3 GiB")
+        self.assertEqual((await self.download(client, "101"))[0], 200)
+        status, body = await self.download(client, "102")
+        self.assertEqual(status, 403)
+        self.assertIn("go over your 1 GB of downloads for a day", body["message"])
+        self.assertIn("bigger than your 1 GB", (await self.download(client, "103"))[1]["message"])
+        # A day later the first one no longer counts.
+        store._get_conn().execute("UPDATE downloads SET created_at = ? WHERE user_id = ?",
+                                  ((store.utc_now() - timedelta(days=1, minutes=1)).isoformat(), kid["id"]))
+        self.assertEqual((await self.download(client, "102"))[0], 200)
+
+    async def test_approved_requests_dont_count_and_own_limits_win(self):
+        self.app.config["AUTH_USER_LIMITS"] = {"days": 7, "downloads": 0}
+        kid = self.add_user("kid", policy="freeleech")
+        client = await self.sign_in("kid")
+        self.remember_sized("101", "300 MiB")
+        status, body = await self.download(client, "101")
+        self.assertEqual(status, 403)
+        self.assertIn("can't download directly", body["message"])
+        item = (await (await client.post("/api/requests", json={"id": "101"}, headers=SAME_ORIGIN)).get_json())["request"]
+        await self.admin_client.post(f"/api/requests/{item['id']}/approve", json={}, headers=SAME_ORIGIN)
+        self.assertEqual(store.download_usage(kid["id"], store.utc_now() - timedelta(days=7)), [])
+        # Their own limits (here: none at all) replace the ones for everyone.
+        saved = await self.admin_client.put(f"/api/users/{kid['id']}/usage-limits", headers=SAME_ORIGIN,
+                                            json={"usage_limits": {"custom": True, "days": 30, "downloads": ""}})
+        self.assertEqual((await saved.get_json())["usage_limits"],
+                         {"custom": True, "days": 30, "requests": None, "downloads": None, "gigabytes": None})
+        self.remember_sized("102", "300 MiB")
+        self.assertEqual((await self.download(client, "102"))[0], 200)
+        # Back to the limits for everyone.
+        await self.admin_client.put(f"/api/users/{kid['id']}/usage-limits", headers=SAME_ORIGIN,
+                                    json={"usage_limits": {"custom": False}})
+        self.assertEqual((await self.download(client, "102"))[0], 403)
+        # Users can't change their own.
+        self.assertEqual((await client.put(f"/api/users/{kid['id']}/usage-limits", headers=SAME_ORIGIN,
+                                           json={"usage_limits": {"custom": True}})).status_code, 403)
+
+    async def test_settings_are_checked(self):
+        for bad in ({"days": 3}, {"days": 7, "requests": -1}, {"days": 7, "gigabytes": "lots"}):
+            with self.subTest(bad=bad):
+                response = await self.admin_client.post("/api/auth/settings", json={"AUTH_USER_LIMITS": bad},
+                                                        headers=SAME_ORIGIN)
+                self.assertEqual(response.status_code, 400)
+        response = await self.admin_client.post("/api/auth/settings", headers=SAME_ORIGIN,
+                                                json={"AUTH_USER_LIMITS": {"days": "30", "downloads": "4", "gigabytes": "12.5"}})
+        self.assertEqual(response.status_code, 200, await response.get_data(as_text=True))
+        self.assertEqual((await response.get_json())["settings"]["AUTH_USER_LIMITS"],
+                         {"days": 30, "requests": None, "downloads": 4, "gigabytes": 12.5})
+
+    async def test_watches_request_when_over_the_download_limit(self):
+        self.app.config["AUTH_USER_LIMITS"] = {"days": 7, "downloads": 0, "requests": 1}
+        kid = store.get_user(self.add_user("kid", policy="freeleech")["id"])
+        item = dict(mam_result("101", free=1), is_free=True)
+        self.assertEqual(app_module.watch_owner_action(kid, item), "request")
+        self.app.config["AUTH_USER_LIMITS"] = {"days": 7}
+        self.assertEqual(app_module.watch_owner_action(kid, item), "download")
+        self.app.config["AUTH_USER_LIMITS"] = {"days": 7, "requests": 0}
+        async with self.app.app_context():
+            result = await app_module.watch_request(kid, mam_result("102"), {"name": "w"})
+        self.assertEqual(result, {"waiting": "their request limit is reached"})
 
 
 class PersonalWatchTests(AppAuthTestCase):
