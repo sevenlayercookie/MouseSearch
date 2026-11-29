@@ -1141,6 +1141,9 @@ class MamDownloadBudgetTests(unittest.TestCase):
                          int(1536 * gib / app_module.MAM_MIN_RATIO - 512 * gib))
         self.assertEqual(app_module.mam_download_budget_bytes({"uploaded_bytes": 0, "downloaded_bytes": 5 * gib}), 0)
         self.assertIsNone(app_module.mam_download_budget_bytes({}))
+        # Keeping 2.0 for VIP leaves half the upload to download against.
+        self.assertEqual(app_module.mam_download_budget_bytes({"uploaded_bytes": 500 * gib, "downloaded_bytes": 100 * gib}, 2.0),
+                         150 * gib)
 
 
 class MamHealthTests(AppAuthTestCase):

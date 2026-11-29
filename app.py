@@ -3317,11 +3317,12 @@ async def login_mam():
     result = await fetch_mam_json_load_result()
     return result["data"] is not None
 
-MAM_MIN_RATIO = 1.0  # MyAnonaMouse's ratio floor for members
+MAM_MIN_RATIO = 1.0  # MyAnonaMouse's global ratio rule for every member
+MAM_VIP_RATIO = 2.0  # the ratio needed to buy VIP in the bonus store
 
 
-def mam_download_budget_bytes(user_data: dict) -> int | None:
-    """How much more can be downloaded (not freeleech) before the ratio falls to MAM_MIN_RATIO."""
+def mam_download_budget_bytes(user_data: dict, ratio: float = MAM_MIN_RATIO) -> int | None:
+    """How much more can be downloaded (not freeleech) before the ratio falls to ``ratio``."""
     gib = 1024 ** 3
     try:
         uploaded = float(user_data["uploaded_bytes"]) if user_data.get("uploaded_bytes") is not None \
@@ -3330,7 +3331,14 @@ def mam_download_budget_bytes(user_data: dict) -> int | None:
             else parse_size_to_gb(user_data.get("downloaded"), default=None) * gib
     except (TypeError, ValueError):
         return None
-    return max(0, int(uploaded / MAM_MIN_RATIO - downloaded))
+    return max(0, int(uploaded / ratio - downloaded))
+
+
+def add_mam_download_budgets(user_data: dict) -> None:
+    user_data["download_budget_bytes"] = mam_download_budget_bytes(user_data, MAM_MIN_RATIO)
+    user_data["vip_budget_bytes"] = mam_download_budget_bytes(user_data, MAM_VIP_RATIO)
+    user_data["min_ratio"] = MAM_MIN_RATIO
+    user_data["vip_ratio"] = MAM_VIP_RATIO
 
 
 async def push_mam_stats():
@@ -3344,8 +3352,7 @@ async def push_mam_stats():
     # Format seedbonus for display
     if seedbonus := user_data.get("seedbonus"):
         user_data["seedbonus_formatted"] = f"{seedbonus:,}"
-    user_data["download_budget_bytes"] = mam_download_budget_bytes(user_data)
-    user_data["min_ratio"] = MAM_MIN_RATIO
+    add_mam_download_budgets(user_data)
 
     # Broadcast MAM stats via SSE
     await broadcast_payload({
@@ -3740,8 +3747,7 @@ async def mam_user_data():
         
     if seedbonus := user_data.get("seedbonus"):
         user_data["seedbonus_formatted"] = f"{seedbonus:,}"
-    user_data["download_budget_bytes"] = mam_download_budget_bytes(user_data)
-    user_data["min_ratio"] = MAM_MIN_RATIO
+    add_mam_download_budgets(user_data)
 
     user_data["message"] = "MyAnonaMouse is connected."
     user_data["current_mam_cookie"] = current_cookie_display
@@ -5302,10 +5308,10 @@ def summarize_mam_health(load: dict, history: list | None) -> dict:
     for key, label, tone in MAM_SNATCH_GROUPS:
         count = _count(summary.get(key))
         if count and tone == "danger":
-            alerts.append({"tone": "danger", "text": f"{label}: {count}. Seed these again before MyAnonaMouse counts them as hit & runs."})
+            alerts.append({"tone": "danger", "text": f"{label}: {count}. Each download needs 72 hours of seeding within 30 days, or MyAnonaMouse counts it as a hit & run."})
     if unsat_limit and unsat_count >= 0.8 * unsat_limit:
         alerts.append({"tone": "warning", "text": f"{unsat_count} of your {unsat_limit} unsatisfied torrents are in use. "
-                                                  "New downloads are refused at the limit."})
+                                                  "Trying to download past the limit blocks downloading for up to 24 hours."})
     tracker_errors = _count(summary.get("ite"))
     if tracker_errors:
         alerts.append({"tone": "warning", "text": f"{tracker_errors} important tracker error(s). Check your client."})
