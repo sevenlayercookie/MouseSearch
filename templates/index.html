@@ -339,7 +339,7 @@
             <h2 class="accordion-header" id="mamAccordionHeading">
               <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse"
                 data-bs-target="#mamAccordionCollapse" aria-expanded="false" aria-controls="mamAccordionCollapse">
-                MyAnonaMouse<span id="mam-status-icon" class="ms-2"></span>
+                MyAnonaMouse<span id="mam-status-icon" class="ms-2"></span><span id="mam-health-icon" class="ms-2 d-none"></span>
               </button>
             </h2>
             <div id="mamAccordionCollapse" class="accordion-collapse collapse" aria-labelledby="mamAccordionHeading"
@@ -354,7 +354,8 @@
                   <div class="col-md-6">
                     <strong>Downloaded:</strong> <span id="mam-downloaded">Loading...</span><br>
                     <strong>Ratio:</strong> <span id="mam-ratio">Loading...</span><br>
-                    <strong>Bonus Points:</strong> <span id="mam-bonus">Loading...</span>
+                    <strong>Bonus Points:</strong> <span id="mam-bonus">Loading...</span><br>
+                    <strong>Wedges:</strong> <span id="mam-wedges">Loading...</span>
                   </div>
                 </div>
                 <hr class="my-2">
@@ -383,17 +384,17 @@
                 </div>
                 <hr class="my-3">
                 <div id="mam-health">
-                  <div class="d-flex justify-content-between align-items-center mb-2">
-                    <strong class="text-nowrap"><i class="bi bi-heart-pulse me-1"></i>Account health</strong>
-                    <div class="d-flex align-items-center gap-2">
-                      <span class="small text-body-secondary" id="mam-health-updated"></span>
-                      <button type="button" class="btn btn-sm btn-outline-secondary" id="mam-health-refresh" title="Check again">
-                        <i class="bi bi-arrow-clockwise"></i><span class="visually-hidden">Check again</span>
-                      </button>
+                  <div class="d-flex justify-content-between align-items-start gap-2 mb-2">
+                    <div class="min-w-0">
+                      <strong class="text-nowrap"><i class="bi bi-heart-pulse me-1"></i>Account health</strong>
+                      <div class="small text-body-secondary" id="mam-health-updated"></div>
                     </div>
+                    <button type="button" class="btn btn-sm btn-outline-secondary flex-shrink-0" id="mam-health-refresh" title="Check again">
+                      <i class="bi bi-arrow-clockwise"></i><span class="visually-hidden">Check again</span>
+                    </button>
                   </div>
                   <div id="mam-health-alerts"></div>
-                  <div id="mam-health-body" class="small text-body-secondary">Open this panel to check your account.</div>
+                  <div id="mam-health-body" class="small text-body-secondary">Checking your account…</div>
                 </div>
               </div>
             </div>

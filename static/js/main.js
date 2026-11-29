@@ -3099,6 +3099,7 @@ function initializeEventStream() {
                         const element = document.getElementById(elementId);
                         if (element) element.textContent = userData[dataKey] || userData['seedbonus'] || 'N/A';
                     }
+                    setMamWedges(userData);
                     if (userData.seedbonus !== undefined) {
                         window.currentBonusPoints = parseFloat(userData.seedbonus || 0);
                         updateMaxUploadPurchaseDisplay();
@@ -3584,6 +3585,15 @@ function hideMamNotConfiguredPrompt() {
     notConfiguredToastShown = false;
 }
 
+
+// Wedges on hand, under Bonus Points (jsonLoad.php's "wedges").
+function setMamWedges(data) {
+    const element = document.getElementById('mam-wedges');
+    if (!element) return;
+    const wedges = data ? Number(data.wedges) : NaN;
+    element.textContent = Number.isFinite(wedges) ? wedges.toLocaleString() : 'N/A';
+}
+
 function loadMamUserData() {
     // The shared MAM account's details are only shown to administrators.
     if (window.IS_ADMIN === false) return;
@@ -3621,6 +3631,7 @@ function loadMamUserData() {
             document.getElementById('mam-downloaded').textContent = data.downloaded || 'N/A';
             document.getElementById('mam-ratio').textContent = data.ratio || 'N/A';
             document.getElementById('mam-bonus').textContent = data.seedbonus_formatted || 'N/A';
+            setMamWedges(data);
 
             window.currentVipUntil = data.vip_until;
             window.currentBonusPoints = parseFloat(data.seedbonus || 0);
@@ -3676,6 +3687,7 @@ function loadMamUserData() {
             document.getElementById('mam-downloaded').textContent = 'N/A';
             document.getElementById('mam-ratio').textContent = 'N/A';
             document.getElementById('mam-bonus').textContent = 'N/A';
+            setMamWedges(null);
             window.currentVipUntil = null;
             window.currentBonusPoints = 0;
             window.isVipActive = false;

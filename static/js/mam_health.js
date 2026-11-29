@@ -88,11 +88,12 @@
 
         const shown = (data.groups || []).filter((group) => group.count || ['sSat', 'inactUnsat', 'leeching'].includes(group.key));
         const tiles = shown.map((group) => {
-            const tone = group.tone === 'danger' ? 'border-danger text-danger-emphasis' : group.tone === 'warning' ? 'border-warning' : '';
+            const tone = group.tone === 'danger' ? 'border-danger bg-danger-subtle text-danger-emphasis'
+                : group.tone === 'warning' ? 'border-warning bg-warning-subtle text-warning-emphasis' : '';
             return `<div class="col-6 col-lg-4"><div class="border rounded p-2 h-100 ${tone}">
                 <div class="fs-5 fw-semibold lh-1">${group.count}</div>
                 <div class="small">${escapeHtml(group.label)}</div>
-                ${group.size_bytes ? `<div class="small text-body-secondary">${formatBytes(group.size_bytes)}</div>` : ''}
+                ${group.size_bytes ? `<div class="small ${group.tone ? '' : 'text-body-secondary'}">${formatBytes(group.size_bytes)}</div>` : ''}
               </div></div>`;
         }).join('');
 
@@ -101,7 +102,6 @@
         if (data.recently_deleted) facts.push(`${data.recently_deleted} recently deleted`);
         if (data.reseed_requests) facts.push(`${data.reseed_requests} reseed request${data.reseed_requests === 1 ? '' : 's'}`);
         if (data.duplicates) facts.push(`${data.duplicates} duplicate peer entr${data.duplicates === 1 ? 'y' : 'ies'}`);
-        if (data.wedges !== undefined && data.wedges !== null) facts.push(`${data.wedges} wedge${Number(data.wedges) === 1 ? '' : 's'} on hand`);
 
         const clients = (data.clients || []).map((client) => `
             <li class="list-group-item d-flex justify-content-between gap-2">
@@ -127,7 +127,24 @@
             ${facts.length ? `<div class="small text-body-secondary mb-2">${facts.join(' · ')}</div>` : ''}
             ${clients ? `<div class="small fw-semibold mt-2">Clients MyAnonaMouse sees</div><ul class="list-group list-group-flush small">${clients}</ul>` : ''}
             ${bonusHtml}`;
-        $('mam-health-updated').textContent = data.summary_at ? `MAM summary from ${ago(data.summary_at)}` : '';
+        $('mam-health-updated').textContent = data.summary_at ? `Updated ${ago(data.summary_at)}` : '';
+        setHeaderIcon(data.alerts || []);
+    }
+
+    // A warning on the MyAnonaMouse accordion button, so problems show while it's closed.
+    function setHeaderIcon(alerts) {
+        const icon = $('mam-health-icon');
+        if (!icon) return;
+        if (!alerts.length) {
+            icon.classList.add('d-none');
+            icon.innerHTML = '';
+            return;
+        }
+        const danger = alerts.some((alert) => alert.tone === 'danger');
+        const text = alerts.length === 1 ? alerts[0].text : `${alerts.length} things need attention`;
+        icon.innerHTML = `<i class="bi bi-exclamation-triangle-fill ${danger ? 'text-danger' : 'text-warning'}" title="${escapeHtml(text)}"></i>
+            <span class="visually-hidden">Account health: ${escapeHtml(text)}</span>`;
+        icon.classList.remove('d-none');
     }
 
     async function load(force = false) {
@@ -155,6 +172,8 @@
         const panel = $('mamAccordionCollapse');
         if (!panel || !$('mam-health')) return;
         panel.addEventListener('show.bs.collapse', () => load());
+        load();  // now, so the accordion button can warn while it's closed
+        setInterval(() => { if (!document.hidden) load(); }, 30 * 60 * 1000);
         $('mam-health-refresh').addEventListener('click', () => load(true));
         $('mam-health').addEventListener('click', async (event) => {
             const link = event.target.closest('[data-open-book]');
