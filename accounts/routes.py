@@ -172,7 +172,9 @@ async def render_invite_page(token: str, *, error: str = "", username: str = "",
         oauth_providers=[oauth.login_view(p) for p in oauth.configured_providers() if p["enabled"]] if invite else [],
     )
     response = await current_app.make_response((html, status if invite else 410))
-    response.headers["Referrer-Policy"] = "no-referrer"  # the token is in the address
+    # The token is in the address: never send it to other sites. ("no-referrer" would make
+    # browsers send "Origin: null" with the form, which the same-site check rightly refuses.)
+    response.headers["Referrer-Policy"] = "same-origin"
     response.headers["Cache-Control"] = "no-store"
     return response
 

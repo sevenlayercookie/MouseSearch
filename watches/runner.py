@@ -362,6 +362,10 @@ async def run_watch(watch: dict, *, dry_run: bool, budget: Budget, client_mids: 
                 entry["action"], entry["detail"] = "waiting", result["waiting"]
                 summary["deferred"] += 1
                 continue
+            if result.get("status") == "exists":  # they already asked for it: nothing new to say
+                entry["action"], entry["detail"] = "request", "already requested"
+                store.mark_seen(watch_id, [(mam_id, title)])
+                continue
             entry["action"], entry["detail"] = "request", "requested for approval"
             summary["requested"] += 1
             store.mark_seen(watch_id, [(mam_id, title)])

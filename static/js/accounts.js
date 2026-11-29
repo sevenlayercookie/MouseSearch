@@ -689,7 +689,7 @@
                        data-open-book="${escapeHtml(item.torrent_id)}" data-title="${escapeHtml(item.title)}"
                        title="Show book details">${escapeHtml(item.title || `Torrent ${item.torrent_id}`)}<i class="bi bi-box-arrow-up-right small ms-1 opacity-50"></i></a>`;
             const cover = item.wish?.cover && /^https:\/\//.test(item.wish.cover)
-                ? `<img src="${escapeHtml(item.wish.cover)}" alt="" class="wish-cover rounded me-2" loading="lazy" referrerpolicy="no-referrer">` : '';
+                ? `<img src="${escapeHtml(item.wish.cover)}" alt="" class="wish-cover rounded me-2" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : '';
             const foundLater = !wish && item.wish ? '<div class="small text-success mt-1"><i class="bi bi-stars me-1"></i>Found on MyAnonaMouse after it was asked for.</div>' : '';
             const wanted = wish ? (MEDIA_TYPES[item.main_cat]?.one || 'Any format') : '';
             const detailLine = wish
@@ -904,7 +904,7 @@
         box.classList.toggle('d-none', !wishChoice);
         $('wish-search-area').classList.toggle('d-none', !!wishChoice);
         if (!wishChoice) { box.innerHTML = ''; return; }
-        const cover = wishChoice.cover ? `<img src="${escapeHtml(wishChoice.cover)}" alt="" class="wish-cover rounded" referrerpolicy="no-referrer">` : '';
+        const cover = wishChoice.cover ? `<img src="${escapeHtml(wishChoice.cover)}" alt="" class="wish-cover rounded" referrerpolicy="no-referrer" onerror="this.remove()">` : '';
         box.innerHTML = `${cover}<div class="flex-grow-1 min-w-0"><div class="fw-semibold text-truncate">${escapeHtml(wishChoice.title)}</div>
             <div class="small text-body-secondary text-truncate">${escapeHtml((wishChoice.authors || []).join(', '))}${wishChoice.year ? ` · ${escapeHtml(wishChoice.year)}` : ''}</div></div>
             <button type="button" class="btn btn-sm btn-link" id="wish-change">Change</button>`;
@@ -926,7 +926,7 @@
             const books = data.books || [];
             list.innerHTML = books.length ? books.map((book, index) => `
                 <button type="button" class="list-group-item list-group-item-action d-flex gap-2 align-items-center" data-wish-pick="${index}">
-                  ${book.cover ? `<img src="${escapeHtml(book.cover)}" alt="" class="wish-cover rounded" loading="lazy" referrerpolicy="no-referrer">` : '<span class="wish-cover rounded bg-body-secondary"></span>'}
+                  ${book.cover ? `<img src="${escapeHtml(book.cover)}" alt="" class="wish-cover rounded" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : '<span class="wish-cover rounded bg-body-secondary"></span>'}
                   <span class="min-w-0"><span class="d-block fw-semibold text-truncate">${escapeHtml(book.title)}</span>
                   <span class="d-block small text-body-secondary text-truncate">${escapeHtml((book.authors || []).join(', '))}${book.year ? ` · ${escapeHtml(book.year)}` : ''}${book.series ? ` · ${escapeHtml(book.series)}` : ''}</span></span>
                 </button>`).join('')

@@ -481,6 +481,21 @@ class OwnerWatchTests(ConfigMixin, StoreTestCase, unittest.IsolatedAsyncioTestCa
         self.assertEqual(self.requested, ["1", "2"])
         self.assertEqual(summary["deferred"], 1)
 
+    async def test_already_requested_or_over_the_request_limit(self):
+        self.mam.results["q"] = [mam_item(1), mam_item(2)]
+        answers = {"1": {"status": "exists"}, "2": {"waiting": "their request limit is reached"}}
+
+        async def request(owner, item, watch):
+            return answers[str(item["id"])]
+
+        runner.configure(request=request)
+        watch = self.make_watch(max_grabs_per_run=5)
+        summary = await runner.run_single(store.get_watch(watch["id"]), dry_run=False)
+        self.assertEqual([(i["id"], i["action"], i["detail"]) for i in summary["items"]],
+                         [("1", "request", "already requested"), ("2", "waiting", "their request limit is reached")])
+        self.assertEqual(self.told, [])  # nothing new to tell them
+        self.assertEqual(store.seen_ids(watch["id"]), {"1"})  # the second is tried again next run
+
     async def test_preview_requests_nothing(self):
         self.mam.results["q"] = [mam_item(1), mam_item(2, free=1)]
         watch = self.make_watch()

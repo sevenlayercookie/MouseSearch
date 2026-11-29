@@ -1049,7 +1049,7 @@ class InviteTests(AppAuthTestCase):
         self.assertEqual(page.status_code, 200)
         self.assertIn("admin invited you", text)
         self.assertIn("freeleech books", text)
-        self.assertEqual(page.headers["Referrer-Policy"], "no-referrer")
+        self.assertEqual(page.headers["Referrer-Policy"], "same-origin")
         # Mistakes keep what they typed.
         bad = await self.join(token, password_confirm="different")
         self.assertIn("passwords don&#39;t match", await bad.get_data(as_text=True))

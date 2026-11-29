@@ -1725,11 +1725,13 @@ input:disabled, select:disabled {
 /* The user editor opens from the settings panel (z-index 1070); the request
    form can open from the fullscreen book details modal. */
 #userEditModal,
-#oauthProviderModal {
+#oauthProviderModal,
+#inviteModal {
     z-index: 1080;
 }
 
 #requestBookModal,
+#wishModal,
 #accountHardcoverModal,
 #accountSecurityModal {
     z-index: 1060;
