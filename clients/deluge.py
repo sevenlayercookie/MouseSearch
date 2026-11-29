@@ -341,7 +341,7 @@ class DelugeClient(TorrentClient):
 
     async def get_torrent_info_batch(self, hash_list: list) -> dict:
         keys = ["hash", "name", "save_path", "total_size", "progress", "eta", "state", "label", "comment",
-                "seeding_time", "tracker_status"]
+                "tracker_status"]
         try:
             query_filter = {"hash": hash_list}
             data = await self._request("core.get_torrents_status", [query_filter, keys])
@@ -359,7 +359,6 @@ class DelugeClient(TorrentClient):
                     'eta': info.get('eta', -1),
                     'state': self._map_state(info.get('state')),
                     'category': info.get('label', ''),
-                    'seeding_seconds': info.get('seeding_time'),
                     'tracker_error': self._tracker_error(info.get('tracker_status')),
                 }, hash_val=h)
             return {'torrents': self.normalize_torrent_info_map(result)}

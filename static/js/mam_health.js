@@ -1,6 +1,7 @@
 /*
- * Account health (administrators): the MyAnonaMouse snatch breakdown, hit & run
- * risks, connected clients and where wedges and gifts went. Talks to /mam/account-health.
+ * Account health (administrators): the MyAnonaMouse snatch breakdown, unsatisfied
+ * torrents and hit & run risks, connected clients and where wedges and gifts went.
+ * Talks to /mam/account-health.
  */
 (function () {
     'use strict';
@@ -10,6 +11,7 @@
     const STALE_MS = 5 * 60 * 1000;
     let loadedAt = 0;
     let loading = false;
+    let unsatOpen = false;  // the unsatisfied list stays open across refreshes
 
     const BONUS_TEXT = {
         wedgePF: 'Personal freeleech wedge',
@@ -79,6 +81,33 @@
             <span class="text-body-secondary text-nowrap">${escapeHtml(when(item.at))}</span></li>`;
     }
 
+    function capitalize(text) {
+        const value = String(text || '');
+        return value.charAt(0).toUpperCase() + value.slice(1);
+    }
+
+    function torrentLink(item) {
+        const title = escapeHtml(item.title || `Torrent ${item.torrent_id}`);
+        return item.torrent_id ? `<a href="#book=${encodeURIComponent(item.torrent_id)}" data-open-book="${escapeHtml(item.torrent_id)}"
+            data-title="${escapeHtml(item.title)}" class="link-body-emphasis fw-semibold">${title}</a>` : `<span class="fw-semibold">${title}</span>`;
+    }
+
+    // MAM's own figures: seeding time and deadline once finished, how far along before that.
+    function progressText(item) {
+        if (!item.finished) return `${item.percent_done}% downloaded`;
+        return `seeded ${item.seeded_hours} of 72 hours${item.deadline ? ` · seed by ${escapeHtml(when(item.deadline))}` : ''}`;
+    }
+
+    const STATUS_TONE = { seeding: 'text-success', elsewhere: 'text-success', downloading: 'text-primary', queued: 'text-body-secondary' };
+
+    function unsatLine(item) {
+        const tone = item.dismissed ? 'text-body-secondary' : (STATUS_TONE[item.status] || 'text-danger');
+        return `<li class="list-group-item${item.risk && !item.dismissed ? ' bonus-debit' : ''}">
+            <div>${torrentLink(item)}${item.username ? ` <span class="text-body-secondary">for ${escapeHtml(item.username)}</span>` : ''}</div>
+            <div class="text-body-secondary"><span class="${tone}">${escapeHtml(capitalize(item.status_text))}</span> · ${progressText(item)}${item.dismissed ? ' · dismissed' : ''}</div>
+          </li>`;
+    }
+
     function render(data) {
         const alerts = $('mam-health-alerts');
         alerts.innerHTML = (data.alerts || []).map((alert) => `
@@ -98,22 +127,33 @@
 
         const risks = data.seeding_risks || [];
         const risksHtml = risks.length ? `
-            <div class="small fw-semibold mb-1">Stopped before 72 hours of seeding</div>
-            <ul class="list-group small mb-3">${risks.map((risk) => {
-                const title = escapeHtml(risk.title || `Torrent ${risk.torrent_id}`);
-                const link = risk.torrent_id ? `<a href="#book=${encodeURIComponent(risk.torrent_id)}" data-open-book="${escapeHtml(risk.torrent_id)}"
-                    data-title="${escapeHtml(risk.title)}" class="link-body-emphasis fw-semibold">${title}</a>` : `<span class="fw-semibold">${title}</span>`;
-                const seeded = risk.seeded_hours === null || risk.seeded_hours === undefined
-                    ? 'seeding time unknown' : `seeded ${risk.seeded_hours} of 72 hours`;
-                return `<li class="list-group-item bonus-debit d-flex justify-content-between align-items-start gap-2">
+            <div class="small fw-semibold mb-1">Not seeding or downloading</div>
+            <ul class="list-group small mb-3">${risks.map((risk) => `
+                <li class="list-group-item bonus-debit d-flex justify-content-between align-items-start gap-2">
                     <div class="min-w-0">
-                      <div>${link}${risk.username ? ` <span class="text-body-secondary">for ${escapeHtml(risk.username)}</span>` : ''}</div>
-                      <div class="text-body-secondary">${escapeHtml(risk.state_text)} · ${seeded}${risk.deadline ? ` · seed by ${escapeHtml(when(risk.deadline))}` : ''}</div>
+                      <div>${torrentLink(risk)}${risk.username ? ` <span class="text-body-secondary">for ${escapeHtml(risk.username)}</span>` : ''}</div>
+                      <div class="text-body-secondary">${escapeHtml(capitalize(risk.status_text))} · ${progressText(risk)}</div>
                     </div>
-                    <button type="button" class="btn btn-sm btn-link text-body-secondary p-0 flex-shrink-0" data-dismiss-risk="${escapeHtml(risk.download_id)}"
+                    <button type="button" class="btn btn-sm btn-link text-body-secondary p-0 flex-shrink-0" data-dismiss-risk="${escapeHtml(risk.hash)}"
                       title="Stop warning about this one">Dismiss</button>
-                  </li>`;
-            }).join('')}</ul>` : '';
+                  </li>`).join('')}</ul>` : '';
+
+        const listed = data.unsatisfied;
+        const unsatListHtml = Array.isArray(listed) && listed.length ? `
+            <div class="accordion mb-3">
+              <div class="accordion-item">
+                <h3 class="accordion-header">
+                  <button class="accordion-button ${unsatOpen ? '' : 'collapsed'} py-2 small" type="button" data-bs-toggle="collapse"
+                    data-bs-target="#mam-unsat-list" aria-expanded="${unsatOpen}" aria-controls="mam-unsat-list">
+                    List unsatisfied torrents
+                    <span class="badge rounded-pill ${risks.length ? 'text-bg-danger' : 'text-bg-secondary'} ms-2">${listed.length}</span>
+                  </button>
+                </h3>
+                <div id="mam-unsat-list" class="accordion-collapse collapse ${unsatOpen ? 'show' : ''}">
+                  <ul class="list-group list-group-flush small mam-unsat-list">${listed.map(unsatLine).join('')}</ul>
+                </div>
+              </div>
+            </div>` : listed === null && unsat.count ? '<div class="small text-body-secondary mb-3">The list of unsatisfied torrents isn\'t available right now.</div>' : '';
 
         const shown = (data.groups || []).filter((group) => group.count || ['sSat', 'inactUnsat', 'leeching'].includes(group.key));
         const tiles = shown.map((group) => {
@@ -156,7 +196,7 @@
             </details>` : '<div class="small text-body-secondary">No wedges or gifts yet.</div>';
 
         $('mam-health-body').classList.remove('text-body-secondary');
-        $('mam-health-body').innerHTML = `${risksHtml}${unsatHtml}
+        $('mam-health-body').innerHTML = `${risksHtml}${unsatHtml}${unsatListHtml}
             <div class="row g-2 mb-2">${tiles}</div>
             ${facts.length ? `<div class="small text-body-secondary mb-2">${facts.join(' · ')}</div>` : ''}
             ${clients ? `<div class="small fw-semibold mt-2">Clients MyAnonaMouse sees</div><ul class="list-group list-group-flush small">${clients}</ul>` : ''}
@@ -206,10 +246,12 @@
     document.addEventListener('DOMContentLoaded', () => {
         const panel = $('mamAccordionCollapse');
         if (!panel || !$('mam-health')) return;
-        panel.addEventListener('show.bs.collapse', () => load());
+        panel.addEventListener('show.bs.collapse', (event) => { if (event.target === panel) load(); });
         load();  // now, so the accordion button can warn while it's closed
         setInterval(() => { if (!document.hidden) load(); }, 30 * 60 * 1000);
         $('mam-health-refresh').addEventListener('click', () => load(true));
+        $('mam-health').addEventListener('shown.bs.collapse', (event) => { if (event.target.id === 'mam-unsat-list') unsatOpen = true; });
+        $('mam-health').addEventListener('hidden.bs.collapse', (event) => { if (event.target.id === 'mam-unsat-list') unsatOpen = false; });
         $('mam-health').addEventListener('click', async (event) => {
             const dismiss = event.target.closest('[data-dismiss-risk]');
             if (dismiss) {

@@ -83,13 +83,6 @@ class TorrentClient(ABC):
         normalized["category"] = str(normalized_category or "").strip()
         normalized["labels"] = normalized_labels
         normalized["tracker_error"] = str(normalized_tracker_error or "").strip()
-        # How long it has seeded, in seconds (None when the client doesn't say).
-        seeding = next((normalized.get(key) for key in ("seeding_seconds", "seeding_time", "secondsSeeding",
-                                                         "seconds_seeding") if normalized.get(key) is not None), None)
-        try:
-            normalized["seeding_seconds"] = max(0, int(float(seeding))) if seeding is not None else None
-        except (TypeError, ValueError):
-            normalized["seeding_seconds"] = None
         return normalized
 
     def normalize_torrent_info_map(self, torrents: dict[str, dict]) -> dict[str, dict]:

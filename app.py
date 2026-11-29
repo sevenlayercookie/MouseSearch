@@ -5432,10 +5432,51 @@ async def fetch_mam_account_health(*, force: bool = False) -> dict:
             history = payload if isinstance(payload, list) else []
         except Exception as exc:
             app.logger.warning(f"[MAM-HEALTH] Couldn't load bonus history: {exc}")
-        data = summarize_mam_health(load if isinstance(load, dict) else {}, history)
+        load = load if isinstance(load, dict) else {}
+        data = summarize_mam_health(load, history)
+        rows = await fetch_mam_unsatisfied(base, load)
+        account_seeding.set_unsatisfied(rows)
+        if rows is not None:
+            # The per-torrent list says which ones and why, so the bare count isn't repeated.
+            data["alerts"] = [alert for alert in data["alerts"] if alert.get("key") != "group:inactUnsat"]
         data["checked_at"] = datetime.now(timezone.utc).isoformat()
         _mam_health_cache.update(at=time.time(), data=data)
         return data
+
+
+MAM_UNSAT_MAX_PAGES = 5
+
+
+async def fetch_mam_unsatisfied(base: str, load: dict) -> list[dict] | None:
+    """MAM's list of the account's unsatisfied torrents, with its seeding time for each; ``None`` if it can't be read.
+
+    ``iteration`` pages through long lists: pages are only asked for while the list is
+    shorter than MAM's unsatisfied count.
+    """
+    uid = load.get("uid")
+    if not uid:
+        return None
+    expected = _count((load.get("snatch_summary") or {}).get("unsat"))
+    rows: list[dict] = []
+    seen: set[str] = set()
+    try:
+        for iteration in range(MAM_UNSAT_MAX_PAGES):
+            response = await request_mam("GET", f"{base}/json/loadUserDetailsTorrents.php",
+                                         params={"uid": uid, "iteration": iteration, "type": "unsat"},
+                                         cookies=mam_session_cookies, timeout=15)
+            response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload, dict) or not isinstance(payload.get("rows", []), list):
+                return None if iteration == 0 else rows
+            page = [row for row in (payload.get("rows") or []) if isinstance(row, dict) and str(row.get("id")) not in seen]
+            rows.extend(page)
+            seen.update(str(row.get("id")) for row in page)
+            if not page or len(rows) >= expected:
+                break
+    except Exception as exc:
+        app.logger.warning(f"[MAM-HEALTH] Couldn't load the unsatisfied torrents: {exc}")
+        return None
+    return rows
 
 
 # --------------------------------------------------------------------------- download checks
@@ -5528,27 +5569,31 @@ async def mam_download_check():
 async def mam_account_health():
     """Administrators: snatch breakdown, hit & run risks, clients and wedge/gift history."""
     refresh = request.args.get("refresh") in ("1", "true")
-    if refresh:
-        await check_seeding_job()  # the client is quick to ask; MAM's part stays rate-limited
     try:
         data = await fetch_mam_account_health(force=refresh)
     except Exception as exc:
         app.logger.warning(f"[MAM-HEALTH] {exc}")
         return jsonify({"error": f"Couldn't load your MyAnonaMouse account: {exc}"}), 502
+    if refresh or account_seeding.needs_client_check():
+        await check_seeding_job()  # the client is quick to ask; MAM's part stays rate-limited
     return jsonify(with_seeding_risks(data))
 
 
-@app.route('/api/seeding-risks/<int:download_id>', methods=['DELETE'])
-async def dismiss_seeding_risk(download_id: int):
-    """Administrators: stop warning about one download that stopped seeding early."""
-    if not account_store.dismiss_seeding_warning(download_id):
-        return jsonify({"error": "That download isn't in the history."}), 404
+@app.route('/api/seeding-risks/<torrent_hash>', methods=['DELETE'])
+async def dismiss_seeding_risk(torrent_hash: str):
+    """Administrators: stop warning that one unsatisfied torrent isn't seeding."""
+    if not re.fullmatch(r"[0-9a-fA-F]{40}", torrent_hash or ""):
+        return jsonify({"error": "That isn't a torrent hash."}), 400
+    account_store.dismiss_seeding(torrent_hash)
     return jsonify({"ok": True})
 
 
 def with_seeding_risks(data: dict) -> dict:
-    """The health summary plus what the torrent client says: downloads stopped before 72 hours, tracker problems."""
-    return {**data, "seeding_risks": account_seeding.risks(), "tracker_messages": account_seeding.tracker_messages(),
+    """The health summary plus each unsatisfied torrent (MAM's seeding time, the client's status) and tracker problems."""
+    return {**data,
+            "unsatisfied": account_seeding.unsatisfied() if account_seeding.unsatisfied_loaded() else None,
+            "client_checked_at": account_seeding.client_checked_at(),
+            "seeding_risks": account_seeding.risks(), "tracker_messages": account_seeding.tracker_messages(),
             "alerts": [*data.get("alerts", []), *account_seeding.local_alerts()]}
 
 
@@ -5927,7 +5972,7 @@ async def torrent_client_connected() -> bool:
 
 
 async def check_seeding_job() -> list[dict] | None:
-    """Ask the torrent client how MouseSearch's recent downloads are seeding (hit & run watch)."""
+    """Ask the torrent client what it's doing with MAM's unsatisfied torrents, and for tracker messages."""
     if not torrent_client:
         return None
     try:
@@ -5964,13 +6009,16 @@ def _save_health_alert_state(state: dict) -> None:
 def seeding_risk_alerts(risks: list[dict]) -> dict[str, str]:
     alerts = {}
     for risk in risks:
+        title = f"'{risk.get('title') or risk.get('torrent_id')}'"
         who = f" for {risk['username']}" if risk.get("username") else ""
-        seeded = (f"after {risk['seeded_hours']:g} of 72 hours of seeding" if risk.get("seeded_hours") is not None
-                  else "before 72 hours of seeding")
-        deadline = store_date(risk.get("deadline"))
-        alerts[f"seeding:{risk['download_id']}"] = (
-            f"'{risk.get('title') or risk.get('torrent_id')}'{who} was {risk['state_text']} {seeded}"
-            f"{f'; seed it by {deadline}' if deadline else ''}.")
+        if risk.get("risk") == "stalled":
+            text = (f"{title}{who} stopped downloading at {risk.get('percent_done', 0):g}% ({risk['status_text']}) "
+                    "and is holding an unsatisfied slot.")
+        else:
+            deadline = store_date(risk.get("deadline"))
+            text = (f"{title}{who} isn't seeding ({risk['status_text']}) after {risk['seeded_hours']:g} of 72 hours"
+                    f"{f'; seed it by {deadline}' if deadline else ''}.")
+        alerts[f"seeding:{risk.get('hash') or risk.get('torrent_id')}"] = text
     return alerts
 
 
@@ -5980,25 +6028,24 @@ def store_date(iso: str | None) -> str:
 
 
 async def account_health_watch_job() -> int:
-    """Check seeding (every run) and MyAnonaMouse (hourly); tell administrators about new problems."""
+    """Check MyAnonaMouse (hourly) and the torrent client (every run); tell administrators about new problems."""
     if not app.config.get("MAM_ID"):
         return 0
     state = _load_health_alert_state()
-    risks = await check_seeding_job()
-    if risks is None:
-        risks = account_seeding.risks()
-    current = seeding_risk_alerts(risks)
-    current.update({alert["key"]: alert["text"] for alert in account_seeding.local_alerts()
-                    if alert["key"].startswith("tracker:")})
     mam_alerts = state.get("mam") or {}
     last_mam = account_store.parse_iso(state.get("mam_checked_at"))
-    if last_mam is None or account_store.utc_now() - last_mam >= HEALTH_MAM_CHECK_EVERY:
+    if (last_mam is None or account_store.utc_now() - last_mam >= HEALTH_MAM_CHECK_EVERY
+            or not account_seeding.unsatisfied_loaded()):
         try:
             health = await fetch_mam_account_health()
             mam_alerts = {f"mam:{alert['key']}": alert["text"] for alert in health.get("alerts", []) if alert.get("key")}
             state["mam_checked_at"] = account_store.utc_now_iso()
         except Exception as exc:
             app.logger.warning(f"[HEALTH-ALERTS] Couldn't check MyAnonaMouse: {exc}")
+    await check_seeding_job()
+    current = seeding_risk_alerts(account_seeding.risks())
+    current.update({alert["key"]: alert["text"] for alert in account_seeding.local_alerts()
+                    if alert["key"].startswith("tracker:")})
     current.update(mam_alerts)
     announced = set(state.get("announced") or [])
     new = {key: text for key, text in current.items() if key not in announced}

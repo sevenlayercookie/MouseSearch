@@ -7,6 +7,7 @@ import json
 import httpx
 import copy
 import tempfile
+import time
 import unittest
 from datetime import timedelta
 from pathlib import Path
@@ -182,6 +183,8 @@ class AppAuthTestCase(unittest.IsolatedAsyncioTestCase):
         ]
         for p in self.patches:
             p.start()
+        seeding._unsat_state.update(checked_at=None, rows=None)
+        seeding._client_state.update(checked_at=None, states={})
         self.admin = store.create_user("admin", password=PASSWORD, role="admin", download_policy="unrestricted")
         self.client = self.app.test_client()
 
@@ -1102,7 +1105,7 @@ class InviteTests(AppAuthTestCase):
 
 
 MAM_LOAD = {
-    "username": "someone", "wedges": 3,
+    "username": "someone", "uid": 4242, "wedges": 3,
     "snatch_summary": {
         "connectable": "yes", "created": 1795923543, "recently_deleted": 7,
         "duplicates": {"name": "Duplicate peer entries", "count": 0},
@@ -1132,105 +1135,103 @@ MAM_BONUS = [
 ]
 
 
+def unsat_row(tid, hash_char, *, seeded_hours=0, finished=True, days_since_finished=1, active_hours_ago=None,
+              percent=None):
+    """A row of MAM's loadUserDetailsTorrents.php?type=unsat, as MAM sends it (strings)."""
+    now = time.time()
+    complete = int(now - days_since_finished * 86400) if finished else 0
+    last = int(now - active_hours_ago * 3600) if active_hours_ago is not None else int(now - 30 * 86400)
+    return {"id": str(tid), "title": f"Book {tid}", "hash": (hash_char * 40).upper(), "size": "100 MiB",
+            "seedtime": str(int(seeded_hours * 3600)), "leechtime": "60", "finished": "yes" if finished else "no",
+            "complete_unix": str(complete), "start_unix": str(complete - 60 if finished else int(now - 200 * 86400)),
+            "last_action_unix": str(last), "percentDone": percent if percent is not None else (100 if finished else 10.35),
+            "free": "no", "vip": "no", "personalFree": "no", "dl": "secret-download-token", "STG": "3d 00:00:00"}
+
+
 class SeedingWatchTests(AppAuthTestCase):
-    HOURS = 3600
-
-    def download(self, tid, hash_char, *, username="kid", days_ago=0):
-        item = store.record_download(username=username, torrent_id=tid, torrent_hash=hash_char * 40,
-                                     title=f"Book {tid}", size_bytes=1)
-        if days_ago:
-            when = (store.utc_now() - timedelta(days=days_ago)).isoformat()
-            store._get_conn().execute("UPDATE downloads SET created_at = ? WHERE id = ?", (when, item["id"]))
-            store._get_conn().commit()
-        return item
-
     @staticmethod
     def fake_client(torrents, *, connected=True):
+        asked = []
+
         async def get_info(hashes):
+            asked.extend(hashes)
             return {"torrents": {h: t for h, t in torrents.items() if h in hashes}}
 
         async def is_connected():
             return connected
+        get_info.asked = asked
         return get_info, is_connected
 
-    async def test_downloads_that_stop_before_72_hours_are_at_risk(self):
-        self.add_user("kid", policy="unrestricted")
-        self.download("1", "a")                 # seeding happily
-        self.download("2", "b")                 # paused at 10 hours
-        self.download("3", "c")                 # removed from the client
-        self.download("4", "d")                 # done: 80 hours, then paused
-        self.download("5", "e", days_ago=31)    # too old to matter
-        self.download("6", "f")                 # errored while downloading
-        torrents = {
-            "a" * 40: {"state": "uploading", "seeding_seconds": 5 * self.HOURS},
-            "b" * 40: {"state": "pausedUP", "seeding_seconds": 10 * self.HOURS},
-            "d" * 40: {"state": "pausedUP", "seeding_seconds": 80 * self.HOURS},
-            "e" * 40: {"state": "pausedUP", "seeding_seconds": 0},
-            "f" * 40: {"state": "error", "seeding_seconds": 0},
-        }
-        risks = await seeding.check(*self.fake_client(torrents))
+    async def test_mams_seeding_time_and_the_clients_status(self):
+        self.add_user("kid")
+        store.record_download(username="kid", torrent_id="2", torrent_hash="b" * 40, title="Book 2")
+        seeding.set_unsatisfied([
+            unsat_row(1, "a", seeded_hours=5),                     # seeding in MouseSearch's client
+            unsat_row(2, "b", seeded_hours=10, days_since_finished=3),  # paused at 10 hours
+            unsat_row(3, "c", seeded_hours=1),                     # removed, and MAM hasn't heard from it
+            unsat_row(4, "d", seeded_hours=2, active_hours_ago=1),  # not here, but seeding elsewhere
+            unsat_row(5, "e", finished=False),                     # stalled download holding a slot
+            unsat_row(6, "f", seeded_hours=0),                     # errored
+        ])
+        get_info, connected = self.fake_client({
+            "a" * 40: {"state": "uploading"}, "b" * 40: {"state": "pausedUP"},
+            "e" * 40: {"state": "pausedDL"}, "f" * 40: {"state": "error"},
+        })
+        risks = await seeding.check(get_info, connected)
+        self.assertEqual(sorted(get_info.asked), [c * 40 for c in "abcdef"])  # lower case, as clients use
         found = {r["torrent_id"]: r for r in risks}
-        self.assertEqual(set(found), {"2", "3", "6"})
-        self.assertEqual(found["2"]["seeded_hours"], 10.0)
-        self.assertEqual(found["2"]["needed_hours"], 62.0)
+        self.assertEqual(set(found), {"2", "3", "5", "6"})
+        self.assertEqual((found["2"]["seeded_hours"], found["2"]["needed_hours"]), (10.0, 62.0))
         self.assertEqual(found["2"]["username"], "kid")
-        self.assertEqual(found["3"]["state_text"], "removed from the torrent client")
-        self.assertEqual(found["6"]["state_text"], "errored in the torrent client")
-        # Satisfied downloads are done with, even once paused or removed.
-        self.assertIsNotNone(store._get_conn().execute(
-            "SELECT satisfied_at FROM downloads WHERE torrent_id = '4'").fetchone()[0])
-        # A seeding time never goes backwards, so a re-added torrent keeps what it had.
-        torrents["b" * 40] = {"state": "uploading", "seeding_seconds": 2 * self.HOURS}
-        risks = await seeding.check(*self.fake_client(torrents))
-        self.assertEqual({r["torrent_id"] for r in risks}, {"3", "6"})
-        self.assertEqual(store._get_conn().execute(
-            "SELECT seeded_seconds FROM downloads WHERE torrent_id = '2'").fetchone()[0], 10 * self.HOURS)
+        self.assertEqual(found["2"]["status_text"], "paused in the torrent client")
+        self.assertEqual(found["2"]["deadline"][:10], (store.utc_now() + timedelta(days=27)).date().isoformat())
+        self.assertEqual(found["3"]["status"], "removed")
+        self.assertEqual((found["5"]["risk"], found["5"]["percent_done"], found["5"]["deadline"]), ("stalled", 10.3, None))
+        self.assertEqual(found["6"]["status"], "errored")
+        listed = {item["torrent_id"]: item for item in seeding.unsatisfied()}
+        self.assertEqual(listed["4"]["status_text"], "seeding in another torrent client")
+        self.assertEqual(listed["1"]["status"], "seeding")
+        self.assertNotIn("dl", listed["1"])  # MAM's personal download token is never kept
+        alerts = {a["key"]: a for a in seeding.local_alerts()}
+        self.assertIn("3 unsatisfied torrents aren't seeding", alerts["seeding_risks"]["text"])
+        self.assertIn("1 unfinished download isn't downloading", alerts["stalled_unsat"]["text"])
+
+    async def test_without_the_client_mams_activity_decides(self):
+        seeding.set_unsatisfied([unsat_row(1, "a", active_hours_ago=1), unsat_row(2, "b")])
+        self.assertTrue(seeding.needs_client_check())
+        self.assertEqual([r["torrent_id"] for r in seeding.risks()], ["2"])
+        self.assertEqual(seeding.risks()[0]["status_text"], "MyAnonaMouse hasn't heard from a client lately")
 
     async def test_a_quiet_or_failing_client_changes_nothing(self):
-        self.download("1", "a")
+        self.assertIsNone(await seeding.check(*self.fake_client({})))  # MAM's list isn't in yet
+        seeding.set_unsatisfied([unsat_row(1, "a", active_hours_ago=1)])
         self.assertIsNone(await seeding.check(*self.fake_client({}, connected=False)))
 
         async def broken(hashes):
             return {"error": "Batch fetch failed"}
         self.assertIsNone(await seeding.check(broken, self.fake_client({})[1]))
         self.assertEqual(seeding.risks(), [])
-        # Connected and genuinely gone: that's a removal.
-        self.assertEqual([r["torrent_id"] for r in await seeding.check(*self.fake_client({}))], ["1"])
+        self.assertTrue(seeding.needs_client_check())
 
-    async def test_seeding_time_is_estimated_when_the_client_doesnt_say(self):
-        item = self.download("1", "a")
-        torrents = {"a" * 40: {"state": "uploading", "seeding_seconds": None}}
-        await seeding.check(*self.fake_client(torrents))
-        # An hour later, still seeding.
-        earlier = (store.utc_now() - timedelta(hours=1)).isoformat()
-        store._get_conn().execute("UPDATE downloads SET client_checked_at = ? WHERE id = ?", (earlier, item["id"]))
-        store._get_conn().commit()
-        await seeding.check(*self.fake_client(torrents))
-        seconds = store._get_conn().execute("SELECT seeded_seconds FROM downloads WHERE id = ?", (item["id"],)).fetchone()[0]
-        self.assertAlmostEqual(seconds, self.HOURS, delta=60)
-
-    async def test_redownloads_replace_old_copies_and_warnings_can_be_dismissed(self):
-        self.download("2", "b")
-        self.download("2", "c")  # downloaded again: a new copy
-        self.download("3", "d")
-        risks = await seeding.check(*self.fake_client({"c" * 40: {"state": "pausedUP", "seeding_seconds": 0}}))
-        self.assertEqual(sorted(r["torrent_id"] for r in risks), ["2", "3"])
-        dismissed = next(r for r in risks if r["torrent_id"] == "3")
+    async def test_warnings_can_be_dismissed_by_administrators(self):
+        seeding.set_unsatisfied([unsat_row(2, "b"), unsat_row(3, "c")])
         admin_client = await self.sign_in("admin", self.app.test_client())
-        response = await admin_client.delete(f"/api/seeding-risks/{dismissed['download_id']}", headers=SAME_ORIGIN)
+        response = await admin_client.delete(f"/api/seeding-risks/{'C' * 40}", headers=SAME_ORIGIN)
         self.assertEqual(response.status_code, 200)
         self.assertEqual([r["torrent_id"] for r in seeding.risks()], ["2"])
-        kid = self.add_user("kid")
+        self.assertTrue(next(i for i in seeding.unsatisfied() if i["torrent_id"] == "3")["dismissed"])
+        self.assertEqual((await admin_client.delete("/api/seeding-risks/nope", headers=SAME_ORIGIN)).status_code, 400)
+        self.add_user("kid")
         kid_client = await self.sign_in("kid", self.app.test_client())
-        other = seeding.risks()[0]["download_id"]
-        self.assertEqual((await kid_client.delete(f"/api/seeding-risks/{other}", headers=SAME_ORIGIN)).status_code, 403)
+        self.assertEqual((await kid_client.delete(f"/api/seeding-risks/{'b' * 40}", headers=SAME_ORIGIN)).status_code, 403)
 
     async def test_account_health_lists_them(self):
-        self.download("2", "b", username="admin")
-        await seeding.check(*self.fake_client({"b" * 40: {"state": "pausedUP", "seeding_seconds": 0}}))
+        self.assertIsNone(app_module.with_seeding_risks({"alerts": []})["unsatisfied"])
+        seeding.set_unsatisfied([unsat_row(2, "b")])
         data = app_module.with_seeding_risks({"alerts": []})
         self.assertEqual([r["torrent_id"] for r in data["seeding_risks"]], ["2"])
-        self.assertIn("stopped seeding before 72 hours", data["alerts"][0]["text"])
+        self.assertEqual([r["torrent_id"] for r in data["unsatisfied"]], ["2"])
+        self.assertIn("1 unsatisfied torrent isn't seeding", data["alerts"][0]["text"])
 
 
 class DownloadShareTests(AppAuthTestCase):
@@ -1263,9 +1264,12 @@ class HealthNotificationTests(AppAuthTestCase):
         self.mam = {"alerts": [{"key": "group:inactUnsat", "tone": "danger", "text": "Not seeding, not yet satisfied: 2."}]}
         self.notify = AsyncMock(return_value=1)
         self.webhook = AsyncMock()
-        self.mam_fetch = AsyncMock(side_effect=lambda: self.mam)
+        def fetched():
+            seeding.set_unsatisfied([])  # as the real fetch does, with MAM's list
+            return self.mam
+        self.mam_fetch = AsyncMock(side_effect=fetched)
         for target, value in (("HEALTH_ALERTS_FILE", Path(self.tmp.name) / "health_alerts.json"),
-                              ("check_seeding_job", AsyncMock(side_effect=lambda: self.risks)),
+                              ("check_seeding_job", AsyncMock(return_value=None)),
                               ("fetch_mam_account_health", self.mam_fetch),
                               ("send_auto_task_webhook_notification", self.webhook),
                               ("broadcast_toast", AsyncMock())):
@@ -1273,10 +1277,12 @@ class HealthNotificationTests(AppAuthTestCase):
             self.patches[-1].start()
         self.patches.append(patch.object(app_module.account_notifications, "notify_admins", self.notify))
         self.patches[-1].start()
+        self.patches.append(patch.object(app_module.account_seeding, "risks", lambda: self.risks))
+        self.patches[-1].start()
 
-    def risk(self, download_id=7):
-        return {"download_id": download_id, "torrent_id": "102", "title": "The Costly Book", "username": "kid",
-                "state_text": "paused in the torrent client", "seeded_hours": 10.0,
+    def risk(self):
+        return {"hash": "b" * 40, "torrent_id": "102", "title": "The Costly Book", "username": "kid",
+                "risk": "not_seeding", "status_text": "paused in the torrent client", "seeded_hours": 10.0,
                 "deadline": "2026-12-29T00:00:00+00:00"}
 
     async def test_new_problems_are_announced_once(self):
@@ -1291,7 +1297,7 @@ class HealthNotificationTests(AppAuthTestCase):
         self.risks = [self.risk()]
         self.assertEqual(await app_module.account_health_watch_job(), 1)
         message = self.notify.await_args.kwargs["message"]
-        self.assertIn("'The Costly Book' for kid was paused in the torrent client after 10 of 72 hours", message)
+        self.assertIn("'The Costly Book' for kid isn't seeding (paused in the torrent client) after 10 of 72 hours", message)
         self.assertIn("seed it by Dec 29", message)
         self.assertNotIn("Not seeding, not yet satisfied", message)
         # It recovers, then stops again: announced again.
@@ -1371,15 +1377,6 @@ class TrackerMessageTests(AppAuthTestCase):
         self.assertIsNone(await client.get_tracker_messages(["c" * 40]))
 
 
-class SeedingTimeFromClientsTests(unittest.TestCase):
-    def test_each_client_name_for_seeding_time_is_understood(self):
-        from clients.qbittorrent import QBittorrentClient
-        client = QBittorrentClient.__new__(QBittorrentClient)
-        self.assertEqual(client.normalize_torrent_info({"hash": "A", "seeding_time": 7200})["seeding_seconds"], 7200)
-        self.assertEqual(client.normalize_torrent_info({"hash": "A", "secondsSeeding": "60"})["seeding_seconds"], 60)
-        self.assertIsNone(client.normalize_torrent_info({"hash": "A"})["seeding_seconds"])
-
-
 class MamDownloadBudgetTests(unittest.TestCase):
     def test_budget_is_what_can_be_downloaded_before_the_minimum_ratio(self):
         gib = 1024 ** 3
@@ -1401,9 +1398,17 @@ class MamHealthTests(AppAuthTestCase):
         app_module._mam_health_cache.update(at=0.0, data=None)
         self.calls = []
 
+        self.unsat_pages = [[unsat_row(1, "a", active_hours_ago=1), unsat_row(2, "b")]]
+
         async def fake_request(method, url, **kwargs):
             self.calls.append(url)
-            body = MAM_BONUS if url.endswith("userBonusHistory.php") else MAM_LOAD
+            if url.endswith("loadUserDetailsTorrents.php"):
+                params = kwargs["params"]
+                self.assertEqual((params["uid"], params["type"]), (4242, "unsat"))
+                page = params["iteration"]
+                body = {"success": True, "rows": self.unsat_pages[page] if page < len(self.unsat_pages) else []}
+            else:
+                body = MAM_BONUS if url.endswith("userBonusHistory.php") else MAM_LOAD
             return httpx.Response(200, json=body, request=httpx.Request(method, url))
 
         self.patches.append(patch.object(app_module, "request_mam", fake_request))
@@ -1423,7 +1428,10 @@ class MamHealthTests(AppAuthTestCase):
         self.assertEqual(groups["inactUnsat"]["tone"], "danger")
         self.assertEqual(data["unsat"], {"count": 130, "limit": 150, "size_bytes": 693810146})
         texts = " | ".join(a["text"] for a in data["alerts"])
-        self.assertIn("Not seeding, not yet satisfied: 2", texts)
+        # MAM's own list says which torrents aren't seeding, instead of the bare count.
+        self.assertNotIn("Not seeding, not yet satisfied: 2", texts)
+        self.assertIn("1 unsatisfied torrent isn't seeding", texts)
+        self.assertEqual([(u["torrent_id"], u["status"]) for u in data["unsatisfied"]], [("2", "inactive"), ("1", "seeding")])
         self.assertIn("130 of your 150 unsatisfied", texts)
         self.assertEqual(data["clients"][0]["agent"], "qBittorrent/5.2.3")
         self.assertEqual((data["recently_deleted"], data["reseed_requests"], data["wedges"]), (7, 1, 3))
@@ -1435,17 +1443,37 @@ class MamHealthTests(AppAuthTestCase):
         self.assertEqual(data["bonus"][2]["other_name"], "AFriend")
 
     async def test_cached_and_admin_only(self):
+        loads = lambda: sum(url.endswith("jsonLoad.php") for url in self.calls)
         await self.admin_client.get("/mam/account-health")
         await self.admin_client.get("/mam/account-health")
-        self.assertEqual(len(self.calls), 2)  # one jsonLoad + one history, then cached
+        self.assertEqual(loads(), 1)  # then cached
         await self.admin_client.get("/mam/account-health?refresh=1")
-        self.assertEqual(len(self.calls), 2)  # refreshing again within a minute still uses the cache
+        self.assertEqual(loads(), 1)  # refreshing again within a minute still uses the cache
         app_module._mam_health_cache["at"] -= 120
         await self.admin_client.get("/mam/account-health?refresh=1")
-        self.assertEqual(len(self.calls), 4)
+        self.assertEqual(loads(), 2)
         self.add_user("kid")
         kid = await self.sign_in("kid")
         self.assertEqual((await kid.get("/mam/account-health")).status_code, 403)
+
+    async def test_long_unsatisfied_lists_are_paged(self):
+        self.unsat_pages = [[unsat_row(n, "a") for n in range(100)], [unsat_row(n, "b") for n in range(100, 130)]]
+        data = await (await self.admin_client.get("/mam/account-health")).get_json()
+        self.assertEqual(len(data["unsatisfied"]), 130)
+        # MAM's count was reached, so no third page was asked for.
+        self.assertEqual(sum(url.endswith("loadUserDetailsTorrents.php") for url in self.calls), 2)
+
+    async def test_unsatisfied_list_failure_keeps_the_count_alert(self):
+        async def flaky(method, url, **kwargs):
+            if url.endswith("loadUserDetailsTorrents.php"):
+                return httpx.Response(403, request=httpx.Request(method, url))
+            body = MAM_BONUS if url.endswith("userBonusHistory.php") else MAM_LOAD
+            return httpx.Response(200, json=body, request=httpx.Request(method, url))
+
+        with patch.object(app_module, "request_mam", flaky):
+            data = await (await self.admin_client.get("/mam/account-health")).get_json()
+        self.assertIsNone(data["unsatisfied"])
+        self.assertIn("Not seeding, not yet satisfied: 2", " | ".join(a["text"] for a in data["alerts"]))
 
     async def test_history_failure_still_shows_the_summary(self):
         async def flaky(method, url, **kwargs):

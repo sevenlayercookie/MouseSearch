@@ -1797,3 +1797,6 @@ input:disabled, select:disabled {
   background-color: rgba(var(--bs-danger-rgb), .05);
   box-shadow: inset 3px 0 0 rgba(var(--bs-danger-rgb), .45);
 }
+
+/* Account health: the unsatisfied list can run to 200 torrents */
+#mam-health .mam-unsat-list { max-height: 24rem; overflow-y: auto; }

@@ -177,6 +177,11 @@ def _get_conn() -> sqlite3.Connection:
             );
             CREATE INDEX IF NOT EXISTS idx_downloads_user ON downloads(user_id, created_at DESC);
             CREATE INDEX IF NOT EXISTS idx_downloads_created ON downloads(created_at DESC);
+            -- Unsatisfied torrents an administrator said not to warn about (accounts/seeding.py).
+            CREATE TABLE IF NOT EXISTS seeding_dismissed (
+                torrent_hash TEXT PRIMARY KEY,
+                dismissed_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS invites (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 token_hash TEXT NOT NULL UNIQUE,
@@ -236,17 +241,6 @@ ADDED_COLUMNS = {
         "kind": "TEXT NOT NULL DEFAULT 'request'",
         # Wishes: when MouseSearch last looked for it on MAM.
         "checked_at": "TEXT",
-    },
-    "downloads": {
-        # Seeding watch (accounts/seeding.py): the longest seeding time the client reported (seconds),
-        # the client's last state for it ('missing' once it's gone), when that was, and when it
-        # reached MyAnonaMouse's 72 hours.
-        "seeded_seconds": "INTEGER",
-        "client_state": "TEXT NOT NULL DEFAULT ''",
-        "client_checked_at": "TEXT",
-        "satisfied_at": "TEXT",
-        # An administrator said not to warn about this one any more.
-        "seeding_dismissed_at": "TEXT",
     },
 }
 
@@ -1420,30 +1414,6 @@ def record_download(*, username: str = "", torrent_id="", torrent_hash: str | No
     return _download_from_row(row)
 
 
-def downloads_to_watch(since: datetime) -> list[dict]:
-    """Downloads since ``since`` with a known hash that haven't seeded their 72 hours yet.
-
-    Only the newest download of each torrent counts: downloading it again replaces the old copy.
-    """
-    with _lock:
-        rows = _get_conn().execute(
-            "SELECT * FROM downloads WHERE torrent_hash IS NOT NULL AND satisfied_at IS NULL "
-            "AND seeding_dismissed_at IS NULL AND created_at >= ? ORDER BY id DESC",
-            (since.isoformat(),),
-        ).fetchall()
-        newest = {row["torrent_id"]: row["id"] for row in _get_conn().execute(
-            "SELECT torrent_id, MAX(id) AS id FROM downloads WHERE torrent_id != '' AND created_at >= ? "
-            "GROUP BY torrent_id", (since.isoformat(),)).fetchall()}
-    seen: set[str] = set()
-    items = []
-    for row in rows:
-        if row["torrent_hash"] in seen or (row["torrent_id"] and newest.get(row["torrent_id"], row["id"]) != row["id"]):
-            continue
-        seen.add(row["torrent_hash"])
-        items.append(_download_from_row(row))
-    return items
-
-
 def recent_download_hashes(limit: int = 20) -> list[dict]:
     """The newest downloads with a known hash, one per torrent: ``{"torrent_hash", "torrent_id", "title"}``."""
     with _lock:
@@ -1453,38 +1423,35 @@ def recent_download_hashes(limit: int = 20) -> list[dict]:
     return [{"torrent_hash": row["torrent_hash"], "torrent_id": row["torrent_id"], "title": row["title"]} for row in rows]
 
 
-def dismiss_seeding_warning(download_id) -> bool:
-    """Stop warning about a download's seeding (every row for its torrent)."""
+def download_owners(torrent_ids) -> dict[str, str]:
+    """Who MouseSearch most recently downloaded each of these torrents for (torrent id -> username)."""
+    ids = [str(tid) for tid in dict.fromkeys(torrent_ids or []) if str(tid or "").strip()]
+    if not ids:
+        return {}
     with _lock:
-        conn = _get_conn()
-        row = conn.execute("SELECT torrent_hash FROM downloads WHERE id = ?", (int(download_id),)).fetchone()
-        if row is None or not row["torrent_hash"]:
-            return False
-        conn.execute("UPDATE downloads SET seeding_dismissed_at = ? WHERE torrent_hash = ? AND seeding_dismissed_at IS NULL",
-                     (utc_now_iso(), row["torrent_hash"]))
-        conn.commit()
-        return True
+        rows = _get_conn().execute(
+            f"SELECT torrent_id, username FROM downloads WHERE torrent_id IN ({', '.join('?' for _ in ids)}) ORDER BY id",
+            ids,
+        ).fetchall()
+    return {row["torrent_id"]: row["username"] for row in rows}
 
 
-def update_download_seeding(torrent_hash: str, *, state: str, seeded_seconds: int | None = None,
-                            satisfied: bool = False) -> int:
-    """Record what the torrent client says about a download (every row for that hash)."""
+def dismiss_seeding(torrent_hash: str) -> bool:
+    """Stop warning that this unsatisfied torrent isn't seeding."""
     torrent_hash = str(torrent_hash or "").strip().lower()
     if not torrent_hash:
-        return 0
-    now = utc_now_iso()
+        return False
     with _lock:
         conn = _get_conn()
-        cursor = conn.execute(
-            "UPDATE downloads SET client_state = ?, client_checked_at = ?, "
-            "seeded_seconds = CASE WHEN ? IS NULL THEN seeded_seconds "
-            "  ELSE MAX(COALESCE(seeded_seconds, 0), ?) END, "
-            "satisfied_at = CASE WHEN ? THEN COALESCE(satisfied_at, ?) ELSE satisfied_at END "
-            "WHERE torrent_hash = ? AND satisfied_at IS NULL",
-            (str(state or "")[:40], now, seeded_seconds, seeded_seconds, 1 if satisfied else 0, now, torrent_hash),
-        )
+        conn.execute("INSERT OR IGNORE INTO seeding_dismissed (torrent_hash, dismissed_at) VALUES (?, ?)",
+                     (torrent_hash, utc_now_iso()))
         conn.commit()
-        return cursor.rowcount
+    return True
+
+
+def dismissed_seeding_hashes() -> set[str]:
+    with _lock:
+        return {row[0] for row in _get_conn().execute("SELECT torrent_hash FROM seeding_dismissed").fetchall()}
 
 
 def set_download_hash(torrent_id, torrent_hash: str) -> int:
