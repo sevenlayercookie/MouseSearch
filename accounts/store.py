@@ -1494,6 +1494,19 @@ def set_download_hash(torrent_id, torrent_hash: str) -> int:
         return cursor.rowcount
 
 
+def download_share(since: datetime) -> list[dict]:
+    """How much each person downloaded since ``since``, and how much of it cost ratio (wasn't freeleech)."""
+    with _lock:
+        rows = _get_conn().execute(
+            "SELECT username, COUNT(*) AS count, COALESCE(SUM(size_bytes), 0) AS bytes, "
+            "COALESCE(SUM(CASE WHEN is_free = 0 THEN size_bytes ELSE 0 END), 0) AS ratio_bytes "
+            "FROM downloads WHERE created_at >= ? GROUP BY username ORDER BY ratio_bytes DESC, bytes DESC, username",
+            (since.isoformat(),),
+        ).fetchall()
+    return [{"username": row["username"], "count": row["count"], "bytes": row["bytes"],
+             "ratio_bytes": row["ratio_bytes"]} for row in rows]
+
+
 def list_downloads(*, user_id=None, limit: int = 100, before_id: int | None = None) -> list[dict]:
     """Newest first; ``user_id`` limits it to one person's."""
     clauses, args = [], []

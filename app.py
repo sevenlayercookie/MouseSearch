@@ -5717,6 +5717,9 @@ def public_download(item: dict, *, for_admin: bool, status: dict | None) -> dict
     return payload
 
 
+DOWNLOAD_SHARE_DAYS = 30  # administrators see who downloaded how much over this many days
+
+
 @app.route('/api/downloads', methods=['GET'])
 async def downloads_history():
     """Your own downloads (approved requests and watches included); administrators can see everyone's."""
@@ -5741,7 +5744,12 @@ async def downloads_history():
     items = items[:limit]
     status = await torrent_progress_for([item.get("torrent_hash") for item in items])
     own = user_id is not None and user_id == account.get("id")
+    share = None
+    if admin and user_id is None and before is None:
+        share = {"days": DOWNLOAD_SHARE_DAYS,
+                 "people": account_store.download_share(account_store.utc_now() - timedelta(days=DOWNLOAD_SHARE_DAYS))}
     return jsonify({
+        "share": share,
         "limits": account_limits.summary(account_store.get_user(user_id)) if own else None,
         "downloads": [public_download(item, for_admin=admin, status=status.get(item.get("torrent_hash") or ""))
                       for item in items],

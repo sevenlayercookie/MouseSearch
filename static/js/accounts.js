@@ -1147,6 +1147,42 @@
         }
     }
 
+    function formatShareSize(bytes) {
+        const gib = (Number(bytes) || 0) / 1024 ** 3;
+        if (gib >= 1024) return `${(gib / 1024).toFixed(1)} TiB`;
+        if (gib >= 10) return `${Math.round(gib)} GiB`;
+        if (gib >= 1) return `${gib.toFixed(1)} GiB`;
+        return `${Math.round(gib * 1024)} MiB`;
+    }
+
+    // Administrators, everyone's downloads: who downloaded how much lately, and how much of it cost ratio.
+    function renderDownloadShare(share) {
+        const box = $('downloads-share');
+        if (!box) return;
+        const people = share?.people || [];
+        if (!people.length) {
+            box.classList.add('d-none');
+            box.innerHTML = '';
+            return;
+        }
+        const totalRatio = people.reduce((sum, person) => sum + person.ratio_bytes, 0);
+        const rows = people.map((person) => {
+            const pct = totalRatio ? Math.round((person.ratio_bytes / totalRatio) * 100) : 0;
+            return `<li class="list-group-item">
+                <div class="d-flex justify-content-between gap-2">
+                  <span class="fw-semibold text-truncate">${escapeHtml(person.username || 'Unknown')}</span>
+                  <span class="text-nowrap">${person.ratio_bytes ? `${formatShareSize(person.ratio_bytes)} cost ratio · ${pct}%` : 'all freeleech'}</span>
+                </div>
+                <div class="progress my-1" role="progressbar" aria-label="Share of the ratio used" aria-valuenow="${pct}"
+                  aria-valuemin="0" aria-valuemax="100" style="height: .35rem"><div class="progress-bar" style="width: ${pct}%"></div></div>
+                <div class="text-body-secondary">${person.count} download${person.count === 1 ? '' : 's'} · ${formatShareSize(person.bytes)} in all</div>
+              </li>`;
+        }).join('');
+        box.innerHTML = `<div class="small fw-semibold mb-1">Last ${share.days} days</div>
+            <ul class="list-group small shadow-sm">${rows}</ul>`;
+        box.classList.remove('d-none');
+    }
+
     async function refreshDownloads({ more = false } = {}) {
         const list = $('downloads-list');
         if (!list) return;
@@ -1160,6 +1196,7 @@
             $('downloads-more')?.classList.toggle('d-none', !data.more);
             renderDownloads();
             renderOwnLimits(data.limits);
+            if (!more) renderDownloadShare(data.share);
         } catch (error) {
             list.innerHTML = `<div class="p-3 small text-danger">${escapeHtml(error.message)}</div>`;
         }

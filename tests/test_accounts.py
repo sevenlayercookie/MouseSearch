@@ -1233,6 +1233,28 @@ class SeedingWatchTests(AppAuthTestCase):
         self.assertIn("stopped seeding before 72 hours", data["alerts"][0]["text"])
 
 
+class DownloadShareTests(AppAuthTestCase):
+    async def test_administrators_see_who_used_the_ratio(self):
+        gib = 1024 ** 3
+        self.add_user("kid")
+        store.record_download(username="kid", torrent_id="1", size_bytes=4 * gib)
+        store.record_download(username="kid", torrent_id="2", size_bytes=6 * gib, is_free=True)
+        store.record_download(username="admin", torrent_id="3", size_bytes=1 * gib)
+        old = store.record_download(username="admin", torrent_id="4", size_bytes=50 * gib)
+        store._get_conn().execute("UPDATE downloads SET created_at = ? WHERE id = ?",
+                                  ((store.utc_now() - timedelta(days=40)).isoformat(), old["id"]))
+        store._get_conn().commit()
+        admin_client = await self.sign_in("admin", self.app.test_client())
+        data = await (await admin_client.get("/api/downloads")).get_json()
+        self.assertEqual(data["share"]["days"], 30)
+        self.assertEqual([(p["username"], p["count"], p["bytes"] // gib, p["ratio_bytes"] // gib) for p in data["share"]["people"]],
+                         [("kid", 2, 10, 4), ("admin", 1, 1, 1)])
+        # Not for one person's view, older pages, or other users.
+        self.assertIsNone((await (await admin_client.get("/api/downloads?user=me")).get_json()).get("share"))
+        kid_client = await self.sign_in("kid", self.app.test_client())
+        self.assertIsNone((await (await kid_client.get("/api/downloads")).get_json()).get("share"))
+
+
 class HealthNotificationTests(AppAuthTestCase):
     async def asyncSetUp(self):
         await super().asyncSetUp()
