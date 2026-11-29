@@ -157,6 +157,24 @@ def _get_conn() -> sqlite3.Connection:
                 data BLOB NOT NULL,
                 updated_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS downloads (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                username TEXT NOT NULL DEFAULT '',
+                torrent_id TEXT NOT NULL DEFAULT '',
+                torrent_hash TEXT,
+                title TEXT NOT NULL DEFAULT '',
+                author TEXT NOT NULL DEFAULT '',
+                main_cat TEXT NOT NULL DEFAULT '',
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                is_free INTEGER NOT NULL DEFAULT 0,
+                used_wedge INTEGER NOT NULL DEFAULT 0,
+                source TEXT NOT NULL DEFAULT 'direct',
+                approved_by TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_downloads_user ON downloads(user_id, created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_downloads_created ON downloads(created_at DESC);
             CREATE TABLE IF NOT EXISTS signin_links (
                 token_hash TEXT PRIMARY KEY,
                 user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -1126,5 +1144,94 @@ def delete_request(request_id) -> bool:
     with _lock:
         conn = _get_conn()
         cursor = conn.execute("DELETE FROM book_requests WHERE id = ?", (int(request_id),))
+        conn.commit()
+        return cursor.rowcount > 0
+
+
+# --------------------------------------------------------------------------- download history
+# How a download happened: someone's own download, an approved request, or a watch.
+DOWNLOAD_SOURCES = ("direct", "request", "watch")
+
+
+def _download_from_row(row: sqlite3.Row | None) -> dict | None:
+    if row is None:
+        return None
+    item = dict(row)
+    item["is_free"] = bool(item["is_free"])
+    item["used_wedge"] = bool(item["used_wedge"])
+    return item
+
+
+def record_download(*, username: str = "", torrent_id="", torrent_hash: str | None = None, title: str = "",
+                    author: str = "", main_cat="", size_bytes: int = 0, is_free: bool = False,
+                    used_wedge: bool = False, source: str = "direct", approved_by: str = "") -> dict:
+    """Remember a download that reached the torrent client, and who it was for."""
+    username = str(username or "").strip()
+    user = get_user_by_username(username) if username and username != "guest" else None
+    with _lock:
+        conn = _get_conn()
+        cursor = conn.execute(
+            "INSERT INTO downloads (user_id, username, torrent_id, torrent_hash, title, author, main_cat, size_bytes, "
+            "is_free, used_wedge, source, approved_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                user["id"] if user else None,
+                username[:64],
+                str(torrent_id or "").strip()[:20],
+                (str(torrent_hash).strip().lower()[:64] or None) if torrent_hash else None,
+                str(title or "")[:500],
+                str(author or "")[:500],
+                str(main_cat or "")[:10],
+                max(0, int(size_bytes or 0)),
+                1 if is_free else 0,
+                1 if used_wedge else 0,
+                source if source in DOWNLOAD_SOURCES else "direct",
+                str(approved_by or "")[:64],
+                utc_now_iso(),
+            ),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM downloads WHERE id = ?", (cursor.lastrowid,)).fetchone()
+    return _download_from_row(row)
+
+
+def set_download_hash(torrent_id, torrent_hash: str) -> int:
+    """Fill in the hash of recent downloads of ``torrent_id`` once the torrent client reports it."""
+    torrent_id = str(torrent_id or "").strip()
+    torrent_hash = str(torrent_hash or "").strip().lower()
+    if not torrent_id or not torrent_hash:
+        return 0
+    with _lock:
+        conn = _get_conn()
+        cursor = conn.execute(
+            "UPDATE downloads SET torrent_hash = ? WHERE torrent_id = ? AND torrent_hash IS NULL",
+            (torrent_hash, torrent_id),
+        )
+        conn.commit()
+        return cursor.rowcount
+
+
+def list_downloads(*, user_id=None, limit: int = 100, before_id: int | None = None) -> list[dict]:
+    """Newest first; ``user_id`` limits it to one person's."""
+    clauses, args = [], []
+    if user_id is not None:
+        clauses.append("user_id = ?")
+        args.append(int(user_id))
+    if before_id:
+        clauses.append("id < ?")
+        args.append(int(before_id))
+    sql = "SELECT * FROM downloads"
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
+    sql += " ORDER BY id DESC LIMIT ?"
+    args.append(max(1, min(int(limit), 500)))
+    with _lock:
+        rows = _get_conn().execute(sql, args).fetchall()
+    return [_download_from_row(row) for row in rows]
+
+
+def delete_download(download_id) -> bool:
+    with _lock:
+        conn = _get_conn()
+        cursor = conn.execute("DELETE FROM downloads WHERE id = ?", (int(download_id),))
         conn.commit()
         return cursor.rowcount > 0

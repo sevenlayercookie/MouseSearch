@@ -2413,6 +2413,10 @@ async def monitor_downloads_loop():
                             if torrent_hash:
                                 app.logger.info(f"Resolved MID {mid} to hash {torrent_hash}")
                                 
+                                try:
+                                    account_store.set_download_hash(mid, torrent_hash)
+                                except Exception as exc:
+                                    app.logger.debug(f"[MONITOR] Couldn't update download history for MID {mid}: {exc}")
                                 # Save metadata with hash
                                 metadata = load_database()
                                 metadata[torrent_hash] = pending_data["metadata"]
@@ -4300,6 +4304,45 @@ async def add_torrent_to_client(
     incoming_data: dict,
     *,
     allow_auto_personal_freeleech: bool = True,
+    source: str = "direct",
+) -> tuple[dict, int]:
+    """``_add_torrent_to_client``, then remember the download and who it was for.
+
+    ``source`` is how it happened: "direct", "request" (an approved request) or "watch".
+    """
+    result, status_code = await _add_torrent_to_client(
+        incoming_data, allow_auto_personal_freeleech=allow_auto_personal_freeleech)
+    if status_code == 200:
+        try:
+            record_download(incoming_data, result, source=source)
+        except Exception as exc:  # the history must never fail a download that worked
+            app.logger.warning(f"[DOWNLOAD] Couldn't record the download in the history: {exc}")
+    return result, status_code
+
+
+def record_download(incoming_data: dict, result: dict, *, source: str) -> dict:
+    used_wedge = bool(result.get("personal_freeleech_applied"))
+    is_free = used_wedge or any(
+        coerce_bool(incoming_data.get(key), False) for key in ("free", "vip_freeleech", "personal_freeleech", "fl_vip"))
+    return account_store.record_download(
+        username=str(incoming_data.get("added_by") or ""),
+        torrent_id=incoming_data.get("id") or "",
+        torrent_hash=result.get("hash") or None,
+        title=incoming_data.get("title") or "",
+        author=incoming_data.get("author") or "",
+        main_cat=incoming_data.get("main_cat") or "",
+        size_bytes=int(parse_size_to_gb(incoming_data.get("size")) * 1024 ** 3),
+        is_free=is_free,
+        used_wedge=used_wedge,
+        source=source,
+        approved_by=str(incoming_data.get("approved_by") or ""),
+    )
+
+
+async def _add_torrent_to_client(
+    incoming_data: dict,
+    *,
+    allow_auto_personal_freeleech: bool = True,
 ) -> tuple[dict, int]:
     """
     Add a torrent to the configured client and return ``(payload, http_status)``.
@@ -4588,6 +4631,12 @@ async def client_add_torrent():
     if not (has_capability(account, CAP_DOWNLOAD) or has_capability(account, CAP_REQUEST)):
         return jsonify({"error": "Sign in to MouseSearch to do that."}), 403
     if has_capability(account, CAP_ADMIN):
+        # The download is the administrator's own (their history, notifications and Kindle).
+        incoming_data.pop("approved_by", None)
+        if accounts.is_signed_in(account) and not account.get("implicit"):
+            incoming_data["added_by"] = account["username"]
+        else:
+            incoming_data.pop("added_by", None)
         payload, status_code = await add_torrent_to_client(incoming_data)
     else:
         payload, status_code = await add_torrent_for_member(incoming_data, account)
@@ -5269,6 +5318,91 @@ async def add_torrent_for_member(incoming: dict, account: dict) -> tuple[dict, i
     return result, status_code
 
 
+async def torrent_progress_for(hashes: list[str]) -> dict:
+    """``{hash: {"progress", "state"}}`` from the torrent client (cached like /client/info/batch)."""
+    hashes = [h for h in dict.fromkeys(hashes) if h]
+    if not hashes or not torrent_client:
+        return {}
+    now = time.time()
+    found, missing = {}, []
+    for h in hashes:
+        cached = torrent_status_cache.get(h)
+        if cached and now - cached["timestamp"] < CACHE_TTL:
+            found[h] = cached["data"]
+        else:
+            missing.append(h)
+    if missing:
+        try:
+            if hasattr(torrent_client, "get_torrent_info_batch"):
+                fetched = (await torrent_client.get_torrent_info_batch(missing)).get("torrents", {}) or {}
+            else:
+                fetched = {}
+                for h in missing:
+                    info = await torrent_client.get_torrent_info(h)
+                    if info:
+                        fetched[h] = info
+            for h, info in fetched.items():
+                torrent_status_cache[h] = {"data": info, "timestamp": now}
+                found[h] = info
+        except Exception as exc:
+            app.logger.debug(f"[DOWNLOADS] Couldn't read torrent status: {exc}")
+    # Only what the history shows: never paths or tracker details.
+    return {h: {"progress": float(info.get("progress") or 0), "state": str(info.get("state") or "")}
+            for h, info in found.items() if isinstance(info, dict)}
+
+
+def public_download(item: dict, *, for_admin: bool, status: dict | None) -> dict:
+    payload = {key: item.get(key) for key in (
+        "id", "torrent_id", "title", "author", "main_cat", "size_bytes", "is_free", "used_wedge", "source",
+        "created_at")}
+    payload["in_client"] = status is not None
+    payload["progress"] = (status or {}).get("progress")
+    payload["state"] = (status or {}).get("state") or ""
+    if for_admin:
+        payload["username"] = item.get("username") or ""
+        payload["approved_by"] = item.get("approved_by") or ""
+    return payload
+
+
+@app.route('/api/downloads', methods=['GET'])
+async def downloads_history():
+    """Your own downloads (approved requests and watches included); administrators can see everyone's."""
+    account = accounts.current_account()
+    admin = has_capability(account, CAP_ADMIN)
+    who = (request.args.get("user") or ("all" if admin else "me")).strip().lower()
+    try:
+        before = int(request.args.get("before") or 0) or None
+    except ValueError:
+        before = None
+    if who == "all" and admin:
+        user_id = None
+    elif admin and who.isdigit():
+        user_id = int(who)
+    elif account.get("implicit") or account.get("id") is None:
+        return jsonify({"downloads": [], "is_admin": admin, "more": False})
+    else:
+        user_id = account["id"]
+    limit = 50
+    items = account_store.list_downloads(user_id=user_id, limit=limit + 1, before_id=before)
+    more = len(items) > limit
+    items = items[:limit]
+    status = await torrent_progress_for([item.get("torrent_hash") for item in items])
+    return jsonify({
+        "downloads": [public_download(item, for_admin=admin, status=status.get(item.get("torrent_hash") or ""))
+                      for item in items],
+        "is_admin": admin,
+        "more": more,
+    })
+
+
+@app.route('/api/downloads/<int:download_id>', methods=['DELETE'])
+async def delete_download_history(download_id: int):
+    """Administrators: remove an entry from the history (the torrent itself is untouched)."""
+    if not account_store.delete_download(download_id):
+        return jsonify({"error": "Not found."}), 404
+    return jsonify({"status": "success"})
+
+
 def destination_roots() -> list[str]:
     """The organize destinations configured in Settings (the default first)."""
     _, combined = apply_default_destination_path(app.config.get("ORGANIZED_PATH"), app.config.get("DESTINATION_PATHS"))
@@ -5325,7 +5459,7 @@ async def download_requested_torrent(item: dict, *, approver: dict, use_personal
     destination = str(custom_destination_path or "").strip() or user_destination
     if destination:
         payload["custom_destination_path"] = destination
-    return await add_torrent_to_client(payload)
+    return await add_torrent_to_client(payload, source="request")
 
 
 async def broadcast_payload(payload: dict, *, user_ids=None, admins: bool = False):
@@ -8024,7 +8158,7 @@ async def watch_add_torrent(item: dict, *, category: str, use_wedge: bool, owner
         payload['added_by'] = owner['username']
         if owner_destination:
             payload['custom_destination_path'] = owner_destination
-    result, _status = await add_torrent_to_client(payload, allow_auto_personal_freeleech=False)
+    result, _status = await add_torrent_to_client(payload, allow_auto_personal_freeleech=False, source="watch")
     return result
 
 

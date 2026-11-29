@@ -841,6 +841,132 @@
         refreshRequests();
     }
 
+    // ------------------------------------------------------------------ download history
+    const SOURCE_TEXT = { direct: 'Downloaded', request: 'Requested', watch: 'Found by a watch' };
+    let downloadsItems = [];
+    let downloadsPeopleLoaded = false;
+
+    function formatBytes(bytes) {
+        const gb = (Number(bytes) || 0) / 1024 ** 3;
+        if (!gb) return '';
+        return gb >= 1 ? `${gb.toFixed(gb >= 10 ? 0 : 1)} GB` : `${Math.max(1, Math.round(gb * 1024))} MB`;
+    }
+
+    function downloadStatusBadge(item) {
+        if (!item.in_client) return '';
+        const pct = Math.floor((item.progress || 0) * 100);
+        if (pct >= 100) {
+            const seeding = /upload|seed|stalledup|queuedup|forcedup/i.test(item.state || '');
+            return seeding ? '<span class="badge text-bg-success">Seeding</span>' : '<span class="badge text-bg-success">Downloaded</span>';
+        }
+        return `<span class="badge text-bg-info">Downloading ${pct}%</span>`;
+    }
+
+    function renderDownloads() {
+        const list = $('downloads-list');
+        const empty = $('downloads-empty');
+        if (!list) return;
+        if (!downloadsItems.length) {
+            list.innerHTML = '';
+            empty.textContent = isAdmin && $('downloads-person')?.value === 'all'
+                ? 'Nothing has been downloaded through MouseSearch yet.' : 'No downloads yet.';
+            empty.classList.remove('d-none');
+            return;
+        }
+        empty.classList.add('d-none');
+        list.innerHTML = downloadsItems.map((item) => {
+            const type = MEDIA_TYPES[item.main_cat];
+            const typeLabel = type ? `<span class="ms-1" title="${type.one}"><i class="bi bi-${type.icon}" aria-hidden="true"></i><span class="visually-hidden">${type.one}</span></span>` : '';
+            const cost = item.used_wedge
+                ? '<span class="badge text-bg-warning-subtle text-warning-emphasis ms-1">Wedge</span>'
+                : item.is_free ? '<span class="badge text-bg-success-subtle text-success-emphasis ms-1">Freeleech</span>' : '';
+            const who = isAdmin ? `<span class="fw-semibold">${escapeHtml(item.username || 'Unknown')}</span> · ` : '';
+            const approved = isAdmin && item.approved_by ? ` · approved by ${escapeHtml(item.approved_by)}` : '';
+            const remove = isAdmin ? `<button type="button" class="btn btn-sm btn-link text-body-secondary p-0 ms-2" data-download-remove="${item.id}"
+                title="Remove from the history (the torrent stays in the client)">Remove</button>` : '';
+            const title = item.torrent_id && item.torrent_id !== '0'
+                ? `<a href="#book=${encodeURIComponent(item.torrent_id)}" class="fw-semibold link-body-emphasis" data-open-book="${escapeHtml(item.torrent_id)}"
+                     data-title="${escapeHtml(item.title)}" title="Show book details">${escapeHtml(item.title || `Torrent ${item.torrent_id}`)}</a>`
+                : `<span class="fw-semibold">${escapeHtml(item.title || 'Unknown')}</span>`;
+            const size = formatBytes(item.size_bytes);
+            return `
+                <div class="request-item p-3">
+                  <div class="d-flex justify-content-between gap-2">${title}<div class="text-nowrap">${downloadStatusBadge(item)}</div></div>
+                  <div class="small text-body-secondary">${escapeHtml(item.author)}${size ? ` · ${size}` : ''}${typeLabel}${cost}</div>
+                  <div class="small text-body-secondary">${who}${SOURCE_TEXT[item.source] || 'Downloaded'} ${escapeHtml(relativeTime(item.created_at))}${approved}${remove}</div>
+                </div>`;
+        }).join('');
+    }
+
+    async function loadDownloadPeople() {
+        const select = $('downloads-person');
+        if (!select || downloadsPeopleLoaded) return;
+        downloadsPeopleLoaded = true;
+        try {
+            const data = await api('/api/users');
+            const me = String(account?.id ?? '');
+            (data.users || []).filter((user) => String(user.id) !== me).forEach((user) => {
+                const option = document.createElement('option');
+                option.value = String(user.id);
+                option.textContent = user.display_name ? `${user.display_name} (${user.username})` : user.username;
+                select.appendChild(option);
+            });
+        } catch (error) {
+            downloadsPeopleLoaded = false;
+        }
+    }
+
+    async function refreshDownloads({ more = false } = {}) {
+        const list = $('downloads-list');
+        if (!list) return;
+        const params = new URLSearchParams();
+        const person = $('downloads-person')?.value;
+        if (person) params.set('user', person);
+        if (more && downloadsItems.length) params.set('before', downloadsItems[downloadsItems.length - 1].id);
+        try {
+            const data = await api(`/api/downloads?${params}`);
+            downloadsItems = more ? downloadsItems.concat(data.downloads || []) : (data.downloads || []);
+            $('downloads-more')?.classList.toggle('d-none', !data.more);
+            renderDownloads();
+            if (typeof window.MouseSearchRenderLimits === 'function') window.MouseSearchRenderLimits(data.limits);
+        } catch (error) {
+            list.innerHTML = `<div class="p-3 small text-danger">${escapeHtml(error.message)}</div>`;
+        }
+    }
+
+    function initDownloadsPanel() {
+        const offcanvas = $('downloadsOffcanvas');
+        if (!offcanvas) return;
+        offcanvas.addEventListener('show.bs.offcanvas', () => {
+            loadDownloadPeople();
+            refreshDownloads();
+        });
+        $('downloads-person')?.addEventListener('change', () => refreshDownloads());
+        $('downloads-more')?.addEventListener('click', () => refreshDownloads({ more: true }));
+        $('downloads-list')?.addEventListener('click', async (event) => {
+            const link = event.target.closest('[data-open-book]');
+            if (link) {
+                event.preventDefault();
+                bootstrap.Offcanvas.getOrCreateInstance(offcanvas).hide();
+                if (typeof window.MouseSearchOpenBook === 'function') {
+                    const found = await window.MouseSearchOpenBook(link.dataset.openBook, { title: link.dataset.title });
+                    if (!found) toast("Couldn't find that book on MyAnonaMouse anymore.", 'warning');
+                }
+                return;
+            }
+            const remove = event.target.closest('[data-download-remove]');
+            if (remove) {
+                try {
+                    await api(`/api/downloads/${remove.dataset.downloadRemove}`, { method: 'DELETE' });
+                    downloadsItems = downloadsItems.filter((item) => String(item.id) !== remove.dataset.downloadRemove);
+                    renderDownloads();
+                } catch (error) {
+                    toast(error.message, 'danger');
+                }
+            }
+        });
+    }
+
     // ------------------------------------------------------------------ administration
     let usersData = { users: [], roles: [], download_policies: [], current_user_id: null };
     let authSettings = null;
@@ -1859,6 +1985,7 @@
         initHardcoverLink();
         initRequestFlow();
         initRequestsPanel();
+        initDownloadsPanel();
         initAdmin();
     });
 })();

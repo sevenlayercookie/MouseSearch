@@ -293,3 +293,28 @@
   </div>
 </div>
 {% endif %}
+
+<div class="offcanvas offcanvas-end roundTop roundBottom w-md-50" tabindex="-1" id="downloadsOffcanvas"
+  aria-labelledby="downloadsOffcanvasLabel">
+  <div class="offcanvas-header border-bottom">
+    <h5 class="offcanvas-title fw-bold" id="downloadsOffcanvasLabel">
+      <i class="bi bi-clock-history me-2 text-primary"></i>{{ 'Download history' if IS_ADMIN else 'My downloads' }}
+    </h5>
+    <button type="button" class="btn-close" data-bs-dismiss="offcanvas" aria-label="Close"></button>
+  </div>
+  <div class="offcanvas-body bg-body-tertiary">
+    <div id="downloads-limits" class="d-none mb-3"></div>
+    {% if IS_ADMIN %}
+    <div class="form-floating mb-3">
+      <select class="form-select" id="downloads-person">
+        <option value="all">Everyone</option>
+        <option value="{{ CURRENT_ACCOUNT.id }}">Just me</option>
+      </select>
+      <label for="downloads-person">Whose downloads</label>
+    </div>
+    {% endif %}
+    <div id="downloads-list" class="bg-body rounded shadow-sm"></div>
+    <div id="downloads-empty" class="text-center text-body-secondary small py-4 d-none"></div>
+    <div class="text-center mt-3"><button type="button" class="btn btn-sm btn-outline-secondary d-none" id="downloads-more">Show older</button></div>
+  </div>
+</div>

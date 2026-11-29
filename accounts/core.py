@@ -152,6 +152,7 @@ ENDPOINT_CAPABILITIES: dict[str, str] = {
     "client_add_torrent": CAP_BROWSE,
     # Book requests: each route checks ownership / admin itself.
     "book_requests.list_requests": CAP_ACCOUNT,
+    "downloads_history": CAP_ACCOUNT,  # your own; administrators see everyone's
     "book_requests.create_request": CAP_REQUEST,
     "book_requests.cancel_request": CAP_REQUEST,
     # Torrent-client "on completion" hooks.

@@ -726,6 +726,74 @@ class PersonalNotificationTests(AppAuthTestCase):
         self.assertEqual([r.content.decode() for r in self.sent], ["'Free Book' finished downloading."])
 
 
+class DownloadHistoryTests(AppAuthTestCase):
+    """The real ``add_torrent_to_client`` wrapper (which records the history) around a fake client add."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.patches[-1].stop()
+        self.patches[-1] = patch.object(app_module, "_add_torrent_to_client",
+                                        AsyncMock(return_value=({"message": "Added", "hash": "ab" * 20}, 200)))
+        self.patches[-1].start()
+        self.app.config.update(CATEGORY_OVERRIDES=[])
+        self.admin_client = await self.sign_in("admin", self.app.test_client())
+
+    async def history(self, client, query=""):
+        response = await client.get(f"/api/downloads{query}")
+        self.assertEqual(response.status_code, 200, await response.get_data(as_text=True))
+        return (await response.get_json())["downloads"]
+
+    async def test_everyone_sees_their_own_and_admins_see_all(self):
+        kid = self.add_user("kid", policy="freeleech")
+        self.add_user("gran", policy="approval")
+        kid_client = await self.sign_in("kid")
+        self.remember(tid="101", free=1)
+        self.remember(tid="102")
+        self.assertEqual((await kid_client.post("/client/add", json={"id": "101"}, headers=SAME_ORIGIN)).status_code, 200)
+        # The administrator's own download is theirs, whatever the browser says.
+        await self.admin_client.post("/client/add", headers=SAME_ORIGIN, json={
+            "id": "102", "title": "Admin Book", "author": "A", "size": "2 GiB", "main_cat": "14",
+            "torrent_url": "https://mam.example/dl/102", "added_by": "kid", "approved_by": "kid"})
+        # gran requests; the administrator approves.
+        gran_client = await self.sign_in("gran", self.app.test_client())
+        item = (await (await gran_client.post("/api/requests", json={"id": "102"}, headers=SAME_ORIGIN)).get_json())["request"]
+        await self.admin_client.post(f"/api/requests/{item['id']}/approve", json={}, headers=SAME_ORIGIN)
+
+        mine = await self.history(kid_client)
+        self.assertEqual([(d["title"], d["source"], d["is_free"]) for d in mine], [("Free Book", "direct", True)])
+        self.assertNotIn("username", mine[0])
+        gran = await self.history(gran_client)
+        self.assertEqual([(d["torrent_id"], d["source"]) for d in gran], [("102", "request")])
+        everyone = await self.history(self.admin_client)
+        self.assertEqual([(d["username"], d["source"], d["approved_by"]) for d in everyone],
+                         [("gran", "request", "admin"), ("admin", "direct", ""), ("kid", "direct", "")])
+        self.assertEqual(everyone[1]["size_bytes"], 2 * 1024 ** 3)
+        just_kid = await self.history(self.admin_client, f"?user={kid['id']}")
+        self.assertEqual([d["username"] for d in just_kid], ["kid"])
+        # Users can't look at someone else's or remove entries.
+        self.assertEqual([d["title"] for d in await self.history(kid_client, "?user=all")], ["Free Book"])
+        self.assertEqual((await kid_client.delete(f"/api/downloads/{mine[0]['id']}", headers=SAME_ORIGIN)).status_code, 403)
+        self.assertEqual((await self.admin_client.delete(f"/api/downloads/{mine[0]['id']}", headers=SAME_ORIGIN)).status_code, 200)
+        self.assertEqual(await self.history(kid_client), [])
+
+    async def test_failed_downloads_are_not_recorded(self):
+        self.patches[-1].stop()
+        self.patches[-1] = patch.object(app_module, "_add_torrent_to_client",
+                                        AsyncMock(return_value=({"error": "Client down"}, 400)))
+        self.patches[-1].start()
+        await self.admin_client.post("/client/add", headers=SAME_ORIGIN, json={"id": "5", "title": "X"})
+        self.assertEqual(await self.history(self.admin_client), [])
+
+    async def test_paging(self):
+        for n in range(55):
+            store.record_download(username="admin", torrent_id=str(n), title=f"Book {n}")
+        first = await (await self.admin_client.get("/api/downloads")).get_json()
+        self.assertEqual((len(first["downloads"]), first["more"]), (50, True))
+        rest = await (await self.admin_client.get(f"/api/downloads?before={first['downloads'][-1]['id']}")).get_json()
+        self.assertEqual(([d["title"] for d in rest["downloads"]], rest["more"]),
+                         ([f"Book {n}" for n in range(4, -1, -1)], False))
+
+
 class PersonalWatchTests(AppAuthTestCase):
     WATCH = {"name": "Klune", "query": "T J Klune", "cost": "ratio", "torrent_category": "secret"}
 
@@ -938,7 +1006,8 @@ class DownloadPolicyTests(AppAuthTestCase):
         payload = {"id": "106", "torrent_url": f"{MAM}/x", "custom_destination_path": "/books"}
         response = await self.client.post("/client/add", json=payload, headers=SAME_ORIGIN)
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(self.add_mock.await_args.args[0], payload)
+        # Only who it's for is added: their history, notifications and Kindle.
+        self.assertEqual(self.add_mock.await_args.args[0], {**payload, "added_by": "admin"})
 
 
 class BookRequestTests(AppAuthTestCase):
