@@ -915,16 +915,16 @@ async def startup():
     sync_watches_scheduler_job()
     # Books people asked for that weren't on MAM: each is looked for every few hours.
     scheduler.add_job(
-        check_seeding_job,
+        account_health_watch_job,
         'interval',
         minutes=int(account_seeding.CHECK_EVERY.total_seconds() // 60),
-        id='seeding_check_job',
+        id='account_health_watch_job',
         replace_existing=True,
         max_instances=1,
         coalesce=True,
     )
-    scheduler.add_job(check_seeding_job, 'date', run_date=datetime.now() + timedelta(seconds=45),
-                      id='initial_seeding_check_job', replace_existing=True)
+    scheduler.add_job(account_health_watch_job, 'date', run_date=datetime.now() + timedelta(seconds=45),
+                      id='initial_account_health_watch_job', replace_existing=True)
     scheduler.add_job(
         check_wishes_job,
         'interval',
@@ -5328,16 +5328,27 @@ def summarize_mam_health(load: dict, history: list | None) -> dict:
     for key, label, tone in MAM_SNATCH_GROUPS:
         count = _count(summary.get(key))
         if count and tone == "danger":
-            alerts.append({"tone": "danger", "text": f"{label}: {count}. Each download needs 72 hours of seeding within 30 days, or MyAnonaMouse counts it as a hit & run."})
+            alerts.append({"key": f"group:{key}", "tone": "danger",
+                           "text": f"{label}: {count}. Each download needs 72 hours of seeding within 30 days, or MyAnonaMouse counts it as a hit & run."})
     if unsat_limit and unsat_count >= 0.8 * unsat_limit:
-        alerts.append({"tone": "warning", "text": f"{unsat_count} of your {unsat_limit} unsatisfied torrents are in use. "
+        alerts.append({"key": "unsat_near_limit", "tone": "warning", "text": f"{unsat_count} of your {unsat_limit} unsatisfied torrents are in use. "
                                                   "Trying to download past the limit blocks downloading for up to 24 hours."})
     tracker_errors = _count(summary.get("ite"))
     if tracker_errors:
-        alerts.append({"tone": "warning", "text": f"{tracker_errors} important tracker error(s). Check your client."})
+        alerts.append({"key": "tracker_errors", "tone": "warning", "text": f"{tracker_errors} important tracker error(s). Check your client."})
     connectable = str(summary.get("connectable") or "").lower()
     if connectable and connectable != "yes":
-        alerts.append({"tone": "warning", "text": "MyAnonaMouse can't connect to your torrent client."})
+        alerts.append({"key": "not_connectable", "tone": "warning", "text": "MyAnonaMouse can't connect to your torrent client."})
+    floor_budget = mam_download_budget_bytes(load, MAM_MIN_RATIO)
+    vip_budget = mam_download_budget_bytes(load, MAM_VIP_RATIO)
+    if floor_budget == 0:
+        alerts.append({"key": "below_min_ratio", "tone": "danger",
+                       "text": f"Your ratio is at or below {MAM_MIN_RATIO:.1f}, MyAnonaMouse's minimum. "
+                               "Only download freeleech until it recovers."})
+    elif vip_budget == 0:
+        alerts.append({"key": "below_vip_ratio", "tone": "warning",
+                       "text": f"Your ratio is at or below {MAM_VIP_RATIO:.1f}, which VIP needs. "
+                               "Downloads that aren't freeleech lower it further."})
     clients = []
     for client in load.get("clientStats") or []:
         if not isinstance(client, dict):
@@ -5352,7 +5363,8 @@ def summarize_mam_health(load: dict, history: list | None) -> dict:
             "checked_at": _iso_from_epoch(client.get("lastcheck")),
         })
         if str(client.get("connectable") or "").lower() not in ("", "yes"):
-            alerts.append({"tone": "warning", "text": f"{client.get('agent') or 'A client'} isn't connectable."})
+            alerts.append({"key": f"client_not_connectable:{client.get('ip')}:{client.get('port')}", "tone": "warning",
+                           "text": f"{client.get('agent') or 'A client'} isn't connectable."})
 
     events = [item for item in (history or []) if isinstance(item, dict)]
     wedge_ids = [str(item.get("tid")) for item in events if item.get("tid") and str(item.get("type", "")).startswith("wedge")]
@@ -5387,6 +5399,8 @@ def summarize_mam_health(load: dict, history: list | None) -> dict:
         "recently_deleted": _count({"count": summary.get("recently_deleted")}),
         "clients": clients,
         "wedges": load.get("wedges"),
+        "download_budget_bytes": floor_budget,
+        "vip_budget_bytes": vip_budget,
         "bonus": bonus,
         "bonus_available": history is not None,
     }
@@ -5538,6 +5552,7 @@ def with_seeding_risks(data: dict) -> dict:
     data = {**data, "seeding_risks": risks}
     if risks:
         data["alerts"] = [*data.get("alerts", []), {
+            "key": "seeding_risks",
             "tone": "danger",
             "text": (f"{len(risks)} download{'s' if len(risks) != 1 else ''} from MouseSearch stopped seeding before "
                      "72 hours. Start seeding again before MyAnonaMouse counts them as hit & runs."),
@@ -5921,6 +5936,82 @@ async def check_seeding_job() -> list[dict] | None:
     except Exception as exc:
         app.logger.warning(f"[SEEDING] Check failed: {exc}")
         return None
+
+
+# --------------------------------------------------------------------------- health notifications
+# Administrators hear when a MyAnonaMouse account problem first appears (not again while it lasts).
+HEALTH_ALERTS_FILE = DATA_PATH / "health_alerts.json"
+HEALTH_MAM_CHECK_EVERY = timedelta(hours=1)  # MAM is asked at most this often for notifications
+
+
+def _load_health_alert_state() -> dict:
+    try:
+        state = json.loads(HEALTH_ALERTS_FILE.read_text())
+        return state if isinstance(state, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_health_alert_state(state: dict) -> None:
+    try:
+        HEALTH_ALERTS_FILE.write_text(json.dumps(state))
+    except OSError as exc:
+        app.logger.warning(f"[HEALTH-ALERTS] Couldn't save what was announced: {exc}")
+
+
+def seeding_risk_alerts(risks: list[dict]) -> dict[str, str]:
+    alerts = {}
+    for risk in risks:
+        who = f" for {risk['username']}" if risk.get("username") else ""
+        seeded = (f"after {risk['seeded_hours']:g} of 72 hours of seeding" if risk.get("seeded_hours") is not None
+                  else "before 72 hours of seeding")
+        deadline = store_date(risk.get("deadline"))
+        alerts[f"seeding:{risk['download_id']}"] = (
+            f"'{risk.get('title') or risk.get('torrent_id')}'{who} was {risk['state_text']} {seeded}"
+            f"{f'; seed it by {deadline}' if deadline else ''}.")
+    return alerts
+
+
+def store_date(iso: str | None) -> str:
+    parsed = account_store.parse_iso(iso) if iso else None
+    return parsed.strftime("%b %-d") if parsed else ""
+
+
+async def account_health_watch_job() -> int:
+    """Check seeding (every run) and MyAnonaMouse (hourly); tell administrators about new problems."""
+    if not app.config.get("MAM_ID"):
+        return 0
+    state = _load_health_alert_state()
+    risks = await check_seeding_job()
+    if risks is None:
+        risks = account_seeding.risks()
+    current = seeding_risk_alerts(risks)
+    mam_alerts = state.get("mam") or {}
+    last_mam = account_store.parse_iso(state.get("mam_checked_at"))
+    if last_mam is None or account_store.utc_now() - last_mam >= HEALTH_MAM_CHECK_EVERY:
+        try:
+            health = await fetch_mam_account_health()
+            mam_alerts = {f"mam:{alert['key']}": alert["text"] for alert in health.get("alerts", []) if alert.get("key")}
+            state["mam_checked_at"] = account_store.utc_now_iso()
+        except Exception as exc:
+            app.logger.warning(f"[HEALTH-ALERTS] Couldn't check MyAnonaMouse: {exc}")
+    current.update(mam_alerts)
+    announced = set(state.get("announced") or [])
+    new = {key: text for key, text in current.items() if key not in announced}
+    state.update(mam=mam_alerts, announced=sorted(current))  # a problem that clears can be announced again
+    _save_health_alert_state(state)
+    if not new:
+        return 0
+    lines = list(new.values())
+    message = lines[0] if len(lines) == 1 else "\n".join(f"• {line}" for line in lines)
+    app.logger.info(f"[HEALTH-ALERTS] {len(lines)} new: {' | '.join(lines)}")
+    await account_notifications.notify_admins("account_health", title="MyAnonaMouse account needs attention",
+                                              message=message, data={"alerts": sorted(new)})
+    await send_auto_task_webhook_notification("account_health", False, task="account_health", message=message,
+                                              alerts=sorted(new))
+    await broadcast_toast(f"MyAnonaMouse account needs attention: {lines[0]}"
+                          + (f" (and {len(lines) - 1} more)" if len(lines) > 1 else ""), "warning", admins=True)
+    return len(lines)
 
 
 async def check_wishes_job() -> None:

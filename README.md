@@ -360,6 +360,7 @@ If `AUTO_TASK_WEBHOOK_URL` is set, MouseSearch sends webhook notifications for:
 * `watch_grabbed`
 * `book_request` (someone requested a book; includes `{title}`, `{author}`, `{requested_by}`, `{media_type}` and `{note}`)
 * `book_problem` (someone reported a problem with a book; `{reported_by}` instead of `{requested_by}`)
+* `account_health` (a new problem with the MyAnonaMouse account: a download stopped before 72 hours of seeding, hit & run risks, the unsatisfied limit getting close, the ratio at or below 2.0 or 1.0, tracker errors or connectability; `{message}` lists them)
 
 Set `AUTO_TASK_WEBHOOK_EVENTS` if you only want a subset of those events.
 

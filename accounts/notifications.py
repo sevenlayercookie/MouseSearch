@@ -22,9 +22,10 @@ EVENTS = {
     "downloads": "My downloads finishing",
     "watches": "My watches finding books",
     "new_requests": "New requests and problem reports waiting for me",
+    "account_health": "The MyAnonaMouse account needing attention",
 }
 # Events only administrators can choose.
-ADMIN_EVENTS = {"new_requests"}
+ADMIN_EVENTS = {"new_requests", "account_health"}
 TIMEOUT = 10.0
 
 

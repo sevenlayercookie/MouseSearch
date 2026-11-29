@@ -1233,6 +1233,67 @@ class SeedingWatchTests(AppAuthTestCase):
         self.assertIn("stopped seeding before 72 hours", data["alerts"][0]["text"])
 
 
+class HealthNotificationTests(AppAuthTestCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.risks = []
+        self.mam = {"alerts": [{"key": "group:inactUnsat", "tone": "danger", "text": "Not seeding, not yet satisfied: 2."}]}
+        self.notify = AsyncMock(return_value=1)
+        self.webhook = AsyncMock()
+        self.mam_fetch = AsyncMock(side_effect=lambda: self.mam)
+        for target, value in (("HEALTH_ALERTS_FILE", Path(self.tmp.name) / "health_alerts.json"),
+                              ("check_seeding_job", AsyncMock(side_effect=lambda: self.risks)),
+                              ("fetch_mam_account_health", self.mam_fetch),
+                              ("send_auto_task_webhook_notification", self.webhook),
+                              ("broadcast_toast", AsyncMock())):
+            self.patches.append(patch.object(app_module, target, value))
+            self.patches[-1].start()
+        self.patches.append(patch.object(app_module.account_notifications, "notify_admins", self.notify))
+        self.patches[-1].start()
+
+    def risk(self, download_id=7):
+        return {"download_id": download_id, "torrent_id": "102", "title": "The Costly Book", "username": "kid",
+                "state_text": "paused in the torrent client", "seeded_hours": 10.0,
+                "deadline": "2026-12-29T00:00:00+00:00"}
+
+    async def test_new_problems_are_announced_once(self):
+        self.assertEqual(await app_module.account_health_watch_job(), 1)
+        self.assertEqual(self.notify.await_args.args[0], "account_health")
+        self.assertIn("Not seeding, not yet satisfied", self.notify.await_args.kwargs["message"])
+        self.assertEqual(self.webhook.await_args.args[0], "account_health")
+        # Still there: quiet. MAM isn't asked again within the hour.
+        self.assertEqual(await app_module.account_health_watch_job(), 0)
+        self.assertEqual(self.mam_fetch.await_count, 1)
+        # A download stops seeding: only that is new.
+        self.risks = [self.risk()]
+        self.assertEqual(await app_module.account_health_watch_job(), 1)
+        message = self.notify.await_args.kwargs["message"]
+        self.assertIn("'The Costly Book' for kid was paused in the torrent client after 10 of 72 hours", message)
+        self.assertIn("seed it by Dec 29", message)
+        self.assertNotIn("Not seeding, not yet satisfied", message)
+        # It recovers, then stops again: announced again.
+        self.risks = []
+        self.assertEqual(await app_module.account_health_watch_job(), 0)
+        self.risks = [self.risk()]
+        self.assertEqual(await app_module.account_health_watch_job(), 1)
+
+    async def test_mam_is_asked_again_after_an_hour(self):
+        await app_module.account_health_watch_job()
+        state = json.loads(app_module.HEALTH_ALERTS_FILE.read_text())
+        state["mam_checked_at"] = (store.utc_now() - timedelta(hours=2)).isoformat()
+        app_module.HEALTH_ALERTS_FILE.write_text(json.dumps(state))
+        self.mam = {"alerts": [{"key": "below_vip_ratio", "tone": "warning", "text": "Your ratio is at or below 2.0."}]}
+        self.assertEqual(await app_module.account_health_watch_job(), 1)
+        self.assertEqual(self.mam_fetch.await_count, 2)
+        self.assertIn("2.0", self.notify.await_args.kwargs["message"])
+
+    def test_only_administrators_can_choose_it(self):
+        self.assertNotIn("account_health", notifications.normalize(
+            {"service": "ntfy", "url": "https://ntfy.example/x", "events": ["account_health"]})["events"])
+        self.assertIn("account_health", notifications.normalize(
+            {"service": "ntfy", "url": "https://ntfy.example/x", "events": ["account_health"]}, admin=True)["events"])
+
+
 class SeedingTimeFromClientsTests(unittest.TestCase):
     def test_each_client_name_for_seeding_time_is_understood(self):
         from clients.qbittorrent import QBittorrentClient
