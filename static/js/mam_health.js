@@ -270,7 +270,8 @@
             const link = event.target.closest('[data-open-book]');
             if (!link || typeof window.MouseSearchOpenBook !== 'function') return;
             event.preventDefault();
-            await window.MouseSearchOpenBook(link.dataset.openBook, { title: link.dataset.title });
+            const found = await window.MouseSearchOpenBook(link.dataset.openBook, { title: link.dataset.title });
+            if (!found) window.showToast?.("Couldn't find that book on MyAnonaMouse anymore.", 'warning');
         });
     });
 })();
