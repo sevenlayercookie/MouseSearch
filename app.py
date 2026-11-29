@@ -1151,9 +1151,11 @@ def get_app_version():
 def compute_static_asset_version() -> str:
     """Content hash of the app's own JS/CSS, appended to their URLs so browsers refetch them after an update."""
     digest = hashlib.sha1()
-    for rel_path in ("js/main.js", "js/watches.js", "js/accounts.js", "js/passkeys.js", "js/login.js", "style.css"):
+    static = Path(app.static_folder)
+    # Every script in js/, so a new one can't be left out and stay cached for a year.
+    for path in [*sorted((static / "js").glob("*.js")), static / "style.css"]:
         try:
-            digest.update((Path(app.static_folder) / rel_path).read_bytes())
+            digest.update(path.read_bytes())
         except OSError:
             pass
     return digest.hexdigest()[:12]
