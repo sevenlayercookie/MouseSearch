@@ -1100,6 +1100,101 @@ class InviteTests(AppAuthTestCase):
         self.assertEqual((await self.app.test_client().get(f"/invite/{token}")).status_code, 302)
 
 
+MAM_LOAD = {
+    "username": "someone", "wedges": 3,
+    "snatch_summary": {
+        "connectable": "yes", "created": 1795923543, "recently_deleted": 7,
+        "duplicates": {"name": "Duplicate peer entries", "count": 0},
+        "inactHnr": {"name": "Not Seeding - H&R - Not Yet Satisfied", "count": 0, "size": None},
+        "inactSat": {"name": "Not Seeding - Satisfied", "count": 40, "size": 30025977372},
+        "inactUnsat": {"name": "Not Seeding - Not Yet Satisfied", "count": 2, "size": 1000},
+        "ite": {"name": "Important Tracker Errors", "count": 0, "latest": 0},
+        "leeching": {"name": "Leeching Torrents", "count": 0, "size": None},
+        "reseed": {"name": "Reseed requests", "count": 1, "inactive": 0},
+        "sSat": {"name": "Seeding - Satisfied", "count": 207, "size": 172373655088},
+        "seedHnr": {"name": "Seeding - H&R - Not Yet Satisfied", "count": 0, "size": None},
+        "seedUnsat": {"name": "Seeding - Not Yet Satisfied", "count": 0, "size": None},
+        "unsat": {"name": "Unsatisfied", "count": 130, "limit": 150, "size": 693810146},
+        "upAct": {"name": "Seeding -  Uploads", "count": 0, "size": None},
+        "upInact": {"name": "Not Seeding - Uploads", "count": 0, "size": None},
+    },
+    "clientStats": [{"ip": "203.0.113.9", "port": 12426, "agent": "qBittorrent/5.2.3", "connectable": "yes",
+                     "startTime": 1795912824, "count": 207, "lastcheck": 1795920062}],
+}
+MAM_BONUS = [
+    {"timestamp": 1794197846.105, "amount": -1, "type": "wedgePF", "tid": 1116174, "title": "East of Eden",
+     "other_userid": None, "other_name": None},
+    {"timestamp": 1790487300.2464, "amount": 1, "type": "giftWedge", "tid": None, "title": None,
+     "other_userid": 1, "other_name": "AFriend"},
+    {"timestamp": 1793333114.7425, "amount": -1, "type": "wedgePF", "tid": 817683, "title": "Hunter &amp; Prey",
+     "other_userid": None, "other_name": None},
+]
+
+
+class MamHealthTests(AppAuthTestCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        app_module._mam_health_cache.update(at=0.0, data=None)
+        self.calls = []
+
+        async def fake_request(method, url, **kwargs):
+            self.calls.append(url)
+            body = MAM_BONUS if url.endswith("userBonusHistory.php") else MAM_LOAD
+            return httpx.Response(200, json=body, request=httpx.Request(method, url))
+
+        self.patches.append(patch.object(app_module, "request_mam", fake_request))
+        self.patches.append(patch.object(app_module, "ensure_mam_session_cookie", AsyncMock(return_value=True)))
+        for p in self.patches[-2:]:
+            p.start()
+        self.admin_client = await self.sign_in("admin", self.app.test_client())
+
+    async def test_summary_alerts_clients_and_wedges(self):
+        self.add_user("kid")
+        store.record_download(username="kid", torrent_id="817683", title="Hunter", used_wedge=True)
+        response = await self.admin_client.get("/mam/account-health")
+        self.assertEqual(response.status_code, 200, await response.get_data(as_text=True))
+        data = await response.get_json()
+        groups = {g["key"]: g for g in data["groups"]}
+        self.assertEqual((groups["sSat"]["count"], groups["sSat"]["size_bytes"]), (207, 172373655088))
+        self.assertEqual(groups["inactUnsat"]["tone"], "danger")
+        self.assertEqual(data["unsat"], {"count": 130, "limit": 150, "size_bytes": 693810146})
+        texts = " | ".join(a["text"] for a in data["alerts"])
+        self.assertIn("Not seeding, not yet satisfied: 2", texts)
+        self.assertIn("130 of your 150 unsatisfied", texts)
+        self.assertEqual(data["clients"][0]["agent"], "qBittorrent/5.2.3")
+        self.assertEqual((data["recently_deleted"], data["reseed_requests"], data["wedges"]), (7, 1, 3))
+        # Newest first; MouseSearch's own wedge is marked with who it was for.
+        self.assertEqual([b["type"] for b in data["bonus"]], ["wedgePF", "wedgePF", "giftWedge"])
+        self.assertEqual((data["bonus"][1]["title"], data["bonus"][1]["via_mousesearch"], data["bonus"][1]["for_user"]),
+                         ("Hunter & Prey", True, "kid"))
+        self.assertFalse(data["bonus"][0]["via_mousesearch"])
+        self.assertEqual(data["bonus"][2]["other_name"], "AFriend")
+
+    async def test_cached_and_admin_only(self):
+        await self.admin_client.get("/mam/account-health")
+        await self.admin_client.get("/mam/account-health")
+        self.assertEqual(len(self.calls), 2)  # one jsonLoad + one history, then cached
+        await self.admin_client.get("/mam/account-health?refresh=1")
+        self.assertEqual(len(self.calls), 2)  # refreshing again within a minute still uses the cache
+        app_module._mam_health_cache["at"] -= 120
+        await self.admin_client.get("/mam/account-health?refresh=1")
+        self.assertEqual(len(self.calls), 4)
+        self.add_user("kid")
+        kid = await self.sign_in("kid")
+        self.assertEqual((await kid.get("/mam/account-health")).status_code, 403)
+
+    async def test_history_failure_still_shows_the_summary(self):
+        async def flaky(method, url, **kwargs):
+            if url.endswith("userBonusHistory.php"):
+                return httpx.Response(500, request=httpx.Request(method, url))
+            return httpx.Response(200, json=MAM_LOAD, request=httpx.Request(method, url))
+
+        with patch.object(app_module, "request_mam", flaky):
+            data = await (await self.admin_client.get("/mam/account-health")).get_json()
+        self.assertFalse(data["bonus_available"])
+        self.assertEqual(data["unsat"]["count"], 130)
+
+
 class PersonalWatchTests(AppAuthTestCase):
     WATCH = {"name": "Klune", "query": "T J Klune", "cost": "ratio", "torrent_category": "secret"}
 

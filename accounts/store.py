@@ -1444,6 +1444,20 @@ def list_downloads(*, user_id=None, limit: int = 100, before_id: int | None = No
     return [_download_from_row(row) for row in rows]
 
 
+def wedge_downloads_for(torrent_ids) -> dict[str, dict]:
+    """The most recent wedge-using download recorded for each of these torrents (who it was for)."""
+    ids = [str(tid) for tid in dict.fromkeys(torrent_ids or []) if str(tid or "").strip()]
+    if not ids:
+        return {}
+    with _lock:
+        rows = _get_conn().execute(
+            f"SELECT * FROM downloads WHERE used_wedge = 1 AND torrent_id IN ({', '.join('?' for _ in ids)}) "
+            "ORDER BY id",
+            ids,
+        ).fetchall()
+    return {row["torrent_id"]: _download_from_row(row) for row in rows}
+
+
 def delete_download(download_id) -> bool:
     with _lock:
         conn = _get_conn()

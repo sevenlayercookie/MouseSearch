@@ -5225,6 +5225,170 @@ def remember_search_result(item: dict, *, vip_active: bool) -> None:
         trusted_search_results.popitem(last=False)
 
 
+# --- MAM account health (admin): the snatch summary, clients and wedge/gift history ---
+MAM_HEALTH_TTL_SECONDS = 300
+MAM_HEALTH_MIN_REFRESH_SECONDS = 60
+_mam_health_cache: dict = {"at": 0.0, "data": None}
+_mam_health_lock = asyncio.Lock()
+
+# (key in snatch_summary, label, tone when there are any): "danger" ones risk a hit & run.
+MAM_SNATCH_GROUPS = (
+    ("sSat", "Seeding, satisfied", ""),
+    ("seedUnsat", "Seeding, not yet satisfied", ""),
+    ("leeching", "Downloading", ""),
+    ("inactSat", "Not seeding, satisfied", ""),
+    ("inactUnsat", "Not seeding, not yet satisfied", "danger"),
+    ("seedHnr", "Hit & run, seeding again", "warning"),
+    ("inactHnr", "Hit & run, not seeding", "danger"),
+    ("upAct", "Your uploads, seeding", ""),
+    ("upInact", "Your uploads, not seeding", "warning"),
+)
+MAM_BONUS_TYPES = ("wedgePF", "wedgeGFL", "giftWedge", "giftPoints", "torrentThanks", "millionaires")
+
+
+def _count(entry) -> int:
+    try:
+        return int((entry or {}).get("count") or 0)
+    except (TypeError, ValueError, AttributeError):
+        return 0
+
+
+def _size(entry) -> int:
+    try:
+        return int((entry or {}).get("size") or 0)
+    except (TypeError, ValueError, AttributeError):
+        return 0
+
+
+def _iso_from_epoch(value) -> str | None:
+    try:
+        return datetime.fromtimestamp(float(value), tz=timezone.utc).isoformat()
+    except (TypeError, ValueError, OSError):
+        return None
+
+
+def summarize_mam_health(load: dict, history: list | None) -> dict:
+    """What the account-health panel shows, from jsonLoad.php (snatch_summary, clientStats) and bonus history."""
+    summary = load.get("snatch_summary") or {}
+    groups = []
+    for key, label, tone in MAM_SNATCH_GROUPS:
+        entry = summary.get(key) or {}
+        count = _count(entry)
+        groups.append({"key": key, "label": label, "count": count, "size_bytes": _size(entry),
+                       "tone": tone if count else ""})
+    unsat = summary.get("unsat") or {}
+    unsat_count, unsat_limit = _count(unsat), _count({"count": unsat.get("limit")})
+    alerts = []
+    for key, label, tone in MAM_SNATCH_GROUPS:
+        count = _count(summary.get(key))
+        if count and tone == "danger":
+            alerts.append({"tone": "danger", "text": f"{label}: {count}. Seed these again before MyAnonaMouse counts them as hit & runs."})
+    if unsat_limit and unsat_count >= 0.8 * unsat_limit:
+        alerts.append({"tone": "warning", "text": f"{unsat_count} of your {unsat_limit} unsatisfied torrents are in use. "
+                                                  "New downloads are refused at the limit."})
+    tracker_errors = _count(summary.get("ite"))
+    if tracker_errors:
+        alerts.append({"tone": "warning", "text": f"{tracker_errors} important tracker error(s). Check your client."})
+    connectable = str(summary.get("connectable") or "").lower()
+    if connectable and connectable != "yes":
+        alerts.append({"tone": "warning", "text": "MyAnonaMouse can't connect to your torrent client."})
+    clients = []
+    for client in load.get("clientStats") or []:
+        if not isinstance(client, dict):
+            continue
+        clients.append({
+            "agent": str(client.get("agent") or ""),
+            "ip": str(client.get("ip") or ""),
+            "port": client.get("port"),
+            "connectable": str(client.get("connectable") or ""),
+            "torrents": _count(client),
+            "started_at": _iso_from_epoch(client.get("startTime")),
+            "checked_at": _iso_from_epoch(client.get("lastcheck")),
+        })
+        if str(client.get("connectable") or "").lower() not in ("", "yes"):
+            alerts.append({"tone": "warning", "text": f"{client.get('agent') or 'A client'} isn't connectable."})
+
+    events = [item for item in (history or []) if isinstance(item, dict)]
+    wedge_ids = [str(item.get("tid")) for item in events if item.get("tid") and str(item.get("type", "")).startswith("wedge")]
+    try:
+        ours = account_store.wedge_downloads_for(wedge_ids)
+    except Exception:
+        ours = {}
+    bonus = []
+    for item in sorted(events, key=lambda i: float(i.get("timestamp") or 0), reverse=True):
+        tid = str(item.get("tid") or "")
+        mine = ours.get(tid)
+        bonus.append({
+            "at": _iso_from_epoch(item.get("timestamp")),
+            "type": str(item.get("type") or ""),
+            "amount": item.get("amount"),
+            "torrent_id": tid,
+            "title": html.unescape(str(item.get("title") or "")) if item.get("title") is not None else "",
+            "other_name": str(item.get("other_name") or ""),
+            # A wedge MouseSearch spent, and who that download was for.
+            "via_mousesearch": bool(mine),
+            "for_user": (mine or {}).get("username") or "",
+        })
+    return {
+        "summary_at": _iso_from_epoch(summary.get("created")),
+        "groups": groups,
+        "unsat": {"count": unsat_count, "limit": unsat_limit, "size_bytes": _size(unsat)},
+        "alerts": alerts,
+        "connectable": connectable,
+        "tracker_errors": tracker_errors,
+        "duplicates": _count(summary.get("duplicates")),
+        "reseed_requests": _count(summary.get("reseed")),
+        "recently_deleted": _count({"count": summary.get("recently_deleted")}),
+        "clients": clients,
+        "wedges": load.get("wedges"),
+        "bonus": bonus,
+        "bonus_available": history is not None,
+    }
+
+
+async def fetch_mam_account_health(*, force: bool = False) -> dict:
+    now = time.time()
+    cached = _mam_health_cache["data"]
+    age = now - _mam_health_cache["at"]
+    if cached and (age < MAM_HEALTH_TTL_SECONDS and not force or age < MAM_HEALTH_MIN_REFRESH_SECONDS):
+        return cached
+    async with _mam_health_lock:
+        if _mam_health_cache["data"] is not cached:  # someone else just refreshed it
+            return _mam_health_cache["data"]
+        if not await ensure_mam_session_cookie():
+            raise RuntimeError("MAM session ID is not configured.")
+        base = app.config["MAM_API_URL"]
+        response = await request_mam("GET", f"{base}/jsonLoad.php", params={"snatch_summary": "", "clientStats": ""},
+                                     cookies=mam_session_cookies, timeout=15)
+        response.raise_for_status()
+        load = response.json() or {}
+        history = None
+        try:
+            history_response = await request_mam(
+                "GET", f"{base}/json/userBonusHistory.php",
+                params=[("type[]", kind) for kind in MAM_BONUS_TYPES], cookies=mam_session_cookies, timeout=15)
+            history_response.raise_for_status()
+            payload = history_response.json()
+            history = payload if isinstance(payload, list) else []
+        except Exception as exc:
+            app.logger.warning(f"[MAM-HEALTH] Couldn't load bonus history: {exc}")
+        data = summarize_mam_health(load if isinstance(load, dict) else {}, history)
+        data["checked_at"] = datetime.now(timezone.utc).isoformat()
+        _mam_health_cache.update(at=time.time(), data=data)
+        return data
+
+
+@app.route('/mam/account-health', methods=['GET'])
+async def mam_account_health():
+    """Administrators: snatch breakdown, hit & run risks, clients and wedge/gift history."""
+    try:
+        data = await fetch_mam_account_health(force=request.args.get("refresh") in ("1", "true"))
+    except Exception as exc:
+        app.logger.warning(f"[MAM-HEALTH] {exc}")
+        return jsonify({"error": f"Couldn't load your MyAnonaMouse account: {exc}"}), 502
+    return jsonify(data)
+
+
 async def mam_vip_active() -> bool:
     try:
         vip_until = ((await fetch_mam_json_load()) or {}).get("vip_until")

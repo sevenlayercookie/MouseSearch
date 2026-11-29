@@ -381,6 +381,20 @@
                     <i class="bi bi-clock"></i> VIP expires in <strong id="vip-weeks-remaining">--</strong>
                   </small>
                 </div>
+                <hr class="my-3">
+                <div id="mam-health">
+                  <div class="d-flex justify-content-between align-items-center mb-2">
+                    <strong class="text-nowrap"><i class="bi bi-heart-pulse me-1"></i>Account health</strong>
+                    <div class="d-flex align-items-center gap-2">
+                      <span class="small text-body-secondary" id="mam-health-updated"></span>
+                      <button type="button" class="btn btn-sm btn-outline-secondary" id="mam-health-refresh" title="Check again">
+                        <i class="bi bi-arrow-clockwise"></i><span class="visually-hidden">Check again</span>
+                      </button>
+                    </div>
+                  </div>
+                  <div id="mam-health-alerts"></div>
+                  <div id="mam-health-body" class="small text-body-secondary">Open this panel to check your account.</div>
+                </div>
               </div>
             </div>
           </div>
@@ -613,6 +627,7 @@
   {% if CAN_WATCH %}<script src="{{ url_for('static', filename='js/watches.js', v=STATIC_ASSET_VERSION) }}"></script>{% endif %}
   <script src="{{ url_for('static', filename='js/passkeys.js', v=STATIC_ASSET_VERSION) }}"></script>
   <script src="{{ url_for('static', filename='js/accounts.js', v=STATIC_ASSET_VERSION) }}"></script>
+  {% if IS_ADMIN %}<script src="{{ url_for('static', filename='js/mam_health.js', v=STATIC_ASSET_VERSION) }}"></script>{% endif %}
 
 
   <div id="toast-container" aria-live="polite" aria-atomic="true" class="position-fixed bottom-0 end-0 p-3"

@@ -1,0 +1,166 @@
+/*
+ * Account health (administrators): the MyAnonaMouse snatch breakdown, hit & run
+ * risks, connected clients and where wedges and gifts went. Talks to /mam/account-health.
+ */
+(function () {
+    'use strict';
+
+    const BASE = (window.APP_BASE || '').replace(/\/+$/, '');
+    const $ = (id) => document.getElementById(id);
+    const STALE_MS = 5 * 60 * 1000;
+    let loadedAt = 0;
+    let loading = false;
+
+    const BONUS_TEXT = {
+        wedgePF: 'Personal freeleech wedge',
+        wedgeGFL: 'Site-wide freeleech wedge',
+        giftWedge: 'Wedge gift',
+        giftPoints: 'Bonus points gift',
+        torrentThanks: 'Thanks',
+        millionaires: "Millionaire's Club",
+    };
+
+    function escapeHtml(value) {
+        return String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    function formatBytes(bytes) {
+        const value = Number(bytes) || 0;
+        if (!value) return '';
+        const gb = value / 1024 ** 3;
+        if (gb >= 1000) return `${(gb / 1024).toFixed(1)} TB`;
+        if (gb >= 1) return `${gb.toFixed(gb >= 100 ? 0 : 1)} GB`;
+        return `${Math.max(1, Math.round(value / 1024 ** 2))} MB`;
+    }
+
+    function when(iso) {
+        if (!iso) return '';
+        const date = new Date(iso);
+        return Number.isNaN(date.getTime()) ? '' : date.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+    }
+
+    function ago(iso) {
+        const seconds = Math.round((Date.now() - new Date(iso).getTime()) / 1000);
+        if (!Number.isFinite(seconds)) return '';
+        if (seconds < 90) return 'just now';
+        if (seconds < 3600) return `${Math.round(seconds / 60)} min ago`;
+        if (seconds < 86400) return `${Math.round(seconds / 3600)} h ago`;
+        return `${Math.round(seconds / 86400)} d ago`;
+    }
+
+    function bonusLine(item) {
+        const label = BONUS_TEXT[item.type] || item.type;
+        const amount = Number(item.amount) || 0;
+        let detail = '';
+        if (item.type === 'giftWedge' || item.type === 'giftPoints') {
+            const unit = item.type === 'giftWedge' ? (Math.abs(amount) === 1 ? 'wedge' : 'wedges') : 'points';
+            const size = Math.abs(amount).toLocaleString();
+            detail = amount >= 0 ? `${size} ${unit} from ${escapeHtml(item.other_name || 'someone')}`
+                : `${size} ${unit} to ${escapeHtml(item.other_name || 'someone')}`;
+        } else if (item.torrent_id) {
+            const title = escapeHtml(item.title || `Torrent ${item.torrent_id}`);
+            detail = `<a href="#book=${encodeURIComponent(item.torrent_id)}" data-open-book="${escapeHtml(item.torrent_id)}"
+                data-title="${escapeHtml(item.title)}" class="link-body-emphasis">${title}</a>`;
+        }
+        const via = item.via_mousesearch
+            ? `<span class="badge text-bg-primary-subtle text-primary-emphasis ms-1">via MouseSearch${item.for_user ? ` · ${escapeHtml(item.for_user)}` : ''}</span>` : '';
+        return `<li class="list-group-item d-flex justify-content-between gap-2">
+            <span class="min-w-0"><span class="fw-semibold">${escapeHtml(label)}</span>${detail ? ` · ${detail}` : ''}${via}</span>
+            <span class="text-body-secondary text-nowrap">${escapeHtml(when(item.at))}</span></li>`;
+    }
+
+    function render(data) {
+        const alerts = $('mam-health-alerts');
+        alerts.innerHTML = (data.alerts || []).map((alert) => `
+            <div class="alert alert-${alert.tone === 'danger' ? 'danger' : 'warning'} small py-2 mb-2">
+              <i class="bi bi-exclamation-triangle-fill me-1"></i>${escapeHtml(alert.text)}</div>`).join('');
+
+        const unsat = data.unsat || {};
+        const pct = unsat.limit ? Math.min(100, Math.round((unsat.count / unsat.limit) * 100)) : 0;
+        const barTone = pct >= 80 ? 'bg-danger' : pct >= 50 ? 'bg-warning' : 'bg-success';
+        const unsatHtml = unsat.limit ? `
+            <div class="mb-3">
+              <div class="d-flex justify-content-between small"><span>Unsatisfied torrents</span>
+                <span><strong>${unsat.count}</strong> of ${unsat.limit}${unsat.size_bytes ? ` · ${formatBytes(unsat.size_bytes)}` : ''}</span></div>
+              <div class="progress" role="progressbar" aria-label="Unsatisfied torrents" aria-valuenow="${unsat.count}" aria-valuemin="0" aria-valuemax="${unsat.limit}" style="height: .5rem">
+                <div class="progress-bar ${barTone}" style="width: ${pct}%"></div></div>
+            </div>` : '';
+
+        const shown = (data.groups || []).filter((group) => group.count || ['sSat', 'inactUnsat', 'leeching'].includes(group.key));
+        const tiles = shown.map((group) => {
+            const tone = group.tone === 'danger' ? 'border-danger text-danger-emphasis' : group.tone === 'warning' ? 'border-warning' : '';
+            return `<div class="col-6 col-lg-4"><div class="border rounded p-2 h-100 ${tone}">
+                <div class="fs-5 fw-semibold lh-1">${group.count}</div>
+                <div class="small">${escapeHtml(group.label)}</div>
+                ${group.size_bytes ? `<div class="small text-body-secondary">${formatBytes(group.size_bytes)}</div>` : ''}
+              </div></div>`;
+        }).join('');
+
+        const facts = [];
+        if (data.connectable) facts.push(`Connectable: <strong>${escapeHtml(data.connectable)}</strong>`);
+        if (data.recently_deleted) facts.push(`${data.recently_deleted} recently deleted`);
+        if (data.reseed_requests) facts.push(`${data.reseed_requests} reseed request${data.reseed_requests === 1 ? '' : 's'}`);
+        if (data.duplicates) facts.push(`${data.duplicates} duplicate peer entr${data.duplicates === 1 ? 'y' : 'ies'}`);
+        if (data.wedges !== undefined && data.wedges !== null) facts.push(`${data.wedges} wedge${Number(data.wedges) === 1 ? '' : 's'} on hand`);
+
+        const clients = (data.clients || []).map((client) => `
+            <li class="list-group-item d-flex justify-content-between gap-2">
+              <span class="min-w-0"><span class="fw-semibold">${escapeHtml(client.agent || 'Client')}</span>
+                <span class="text-body-secondary"> · ${escapeHtml(client.ip)}${client.port ? `:${escapeHtml(client.port)}` : ''}</span></span>
+              <span class="text-nowrap">${client.torrents} torrents ·
+                ${client.connectable === 'yes' ? '<span class="text-success">connectable</span>' : `<span class="text-danger">${escapeHtml(client.connectable || 'unknown')}</span>`}</span>
+            </li>`).join('');
+
+        const bonus = data.bonus || [];
+        const wedgesUsed = bonus.filter((item) => item.type === 'wedgePF' || item.type === 'wedgeGFL');
+        const viaUs = wedgesUsed.filter((item) => item.via_mousesearch).length;
+        const bonusHtml = !data.bonus_available ? '<div class="small text-body-secondary">Wedge and gift history isn\'t available right now.</div>'
+            : bonus.length ? `
+            <details class="mt-2">
+              <summary class="small fw-semibold">Wedges and gifts (${bonus.length} most recent)${wedgesUsed.length ? ` · ${wedgesUsed.length} wedge${wedgesUsed.length === 1 ? '' : 's'} spent, ${viaUs} through MouseSearch` : ''}</summary>
+              <ul class="list-group list-group-flush small mt-1 mam-health-bonus">${bonus.map(bonusLine).join('')}</ul>
+            </details>` : '<div class="small text-body-secondary">No wedges or gifts yet.</div>';
+
+        $('mam-health-body').classList.remove('text-body-secondary');
+        $('mam-health-body').innerHTML = `${unsatHtml}
+            <div class="row g-2 mb-2">${tiles}</div>
+            ${facts.length ? `<div class="small text-body-secondary mb-2">${facts.join(' · ')}</div>` : ''}
+            ${clients ? `<div class="small fw-semibold mt-2">Clients MyAnonaMouse sees</div><ul class="list-group list-group-flush small">${clients}</ul>` : ''}
+            ${bonusHtml}`;
+        $('mam-health-updated').textContent = data.summary_at ? `MAM summary from ${ago(data.summary_at)}` : '';
+    }
+
+    async function load(force = false) {
+        if (loading || (!force && Date.now() - loadedAt < STALE_MS)) return;
+        loading = true;
+        const button = $('mam-health-refresh');
+        button.disabled = true;
+        if (!loadedAt) $('mam-health-body').innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Checking your account…';
+        try {
+            const response = await fetch(`${BASE}/mam/account-health${force ? '?refresh=1' : ''}`, { headers: { Accept: 'application/json' } });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`);
+            render(data);
+            loadedAt = Date.now();
+        } catch (error) {
+            $('mam-health-alerts').innerHTML = '';
+            $('mam-health-body').innerHTML = `<span class="text-danger">${escapeHtml(error.message)}</span>`;
+        } finally {
+            loading = false;
+            button.disabled = false;
+        }
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+        const panel = $('mamAccordionCollapse');
+        if (!panel || !$('mam-health')) return;
+        panel.addEventListener('show.bs.collapse', () => load());
+        $('mam-health-refresh').addEventListener('click', () => load(true));
+        $('mam-health').addEventListener('click', async (event) => {
+            const link = event.target.closest('[data-open-book]');
+            if (!link || typeof window.MouseSearchOpenBook !== 'function') return;
+            event.preventDefault();
+            await window.MouseSearchOpenBook(link.dataset.openBook, { title: link.dataset.title });
+        });
+    });
+})();
