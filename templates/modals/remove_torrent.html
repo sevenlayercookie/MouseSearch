@@ -1,0 +1,29 @@
+<!-- Remove a torrent MyAnonaMouse deleted from the torrent client (Account health, static/js/mam_health.js) -->
+<div class="modal fade" id="removeTorrentModal" tabindex="-1" aria-labelledby="removeTorrentModalLabel" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="removeTorrentModalLabel">Remove from torrent client</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <p class="mb-1">Remove <strong id="remove-torrent-name"></strong> from your torrent client?</p>
+        <p class="small text-body-secondary text-break mb-3" id="remove-torrent-path"></p>
+        <div class="alert alert-danger small py-2 d-none" id="remove-torrent-error" role="alert"></div>
+        <div class="d-grid gap-2">
+          <button type="button" class="btn btn-outline-secondary text-start" id="remove-torrent-keep">
+            <span class="fw-semibold d-block">Remove from client only</span>
+            <span class="small">The files stay where they are.</span>
+          </button>
+          <button type="button" class="btn btn-outline-danger text-start" id="remove-torrent-files">
+            <span class="fw-semibold d-block">Remove and delete files</span>
+            <span class="small">The files are deleted from disk and can't be recovered.</span>
+          </button>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+      </div>
+    </div>
+  </div>
+</div>

@@ -123,34 +123,49 @@
             <div>${title}${item.username ? ` <span class="text-body-secondary">for ${escapeHtml(item.username)}</span>` : ''}</div>
             <div class="text-danger">Tracker: “${escapeHtml(item.message)}”</div>
             ${item.content_path ? `<div class="text-body-secondary text-break">${escapeHtml(item.content_path)}</div>` : ''}
-            <div class="d-flex flex-wrap gap-2 mt-2">
-              <button type="button" class="btn btn-sm btn-outline-secondary" data-remove-deleted="${escapeHtml(item.hash)}">Remove from client</button>
-              <button type="button" class="btn btn-sm btn-outline-danger" data-remove-deleted="${escapeHtml(item.hash)}" data-delete-files="1">Remove and delete files</button>
-            </div>
+            <button type="button" class="btn btn-sm btn-outline-danger mt-2" data-remove-deleted="${escapeHtml(item.hash)}">Remove</button>
           </li>`;
     }
 
-    async function removeDeleted(button) {
-        const item = (latest?.deleted_torrents || []).find((entry) => entry.hash === button.dataset.removeDeleted);
+    // The Remove dialog: from the client only, or with the files too.
+    let removing = null;
+
+    function openRemoveDialog(hash) {
+        const item = (latest?.deleted_torrents || []).find((entry) => entry.hash === hash);
+        const modal = $('removeTorrentModal');
+        if (!item || !modal || !window.bootstrap) return;
+        removing = item;
+        $('remove-torrent-name').textContent = `“${item.title || item.name || item.hash}”`;
+        $('remove-torrent-path').textContent = item.content_path || '';
+        $('remove-torrent-error').classList.add('d-none');
+        setRemoveBusy(false);
+        window.bootstrap.Modal.getOrCreateInstance(modal).show();
+    }
+
+    function setRemoveBusy(busy) {
+        ['remove-torrent-keep', 'remove-torrent-files'].forEach((id) => { $(id).disabled = busy; });
+    }
+
+    async function removeDeleted(deleteFiles) {
+        const item = removing;
         if (!item) return;
         const name = item.title || item.name || item.hash;
-        const deleteFiles = button.dataset.deleteFiles === '1';
-        const question = deleteFiles
-            ? `Remove “${name}” from your torrent client and delete its files?${item.content_path ? `\n\n${item.content_path}` : ''}\n\nThe files can't be recovered.`
-            : `Remove “${name}” from your torrent client? Its files stay where they are.`;
-        if (!window.confirm(question)) return;
-        button.closest('li').querySelectorAll('button').forEach((each) => { each.disabled = true; });
+        setRemoveBusy(true);
         try {
             const response = await fetch(`${BASE}/api/deleted-torrents/${encodeURIComponent(item.hash)}/remove`, {
                 method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
                 body: JSON.stringify({ delete_files: deleteFiles }) });
             const data = await response.json().catch(() => ({}));
             if (!response.ok) throw new Error(data.error || `Couldn't remove it (${response.status}).`);
+            window.bootstrap.Modal.getOrCreateInstance($('removeTorrentModal')).hide();
+            removing = null;
             window.showToast?.(`Removed “${name}”${deleteFiles ? ' and its files' : ''} from your torrent client.`, 'success');
             await load(true);
         } catch (error) {
-            button.closest('li').querySelectorAll('button').forEach((each) => { each.disabled = false; });
-            window.showToast?.(error.message, 'danger');
+            const box = $('remove-torrent-error');
+            box.textContent = error.message;
+            box.classList.remove('d-none');
+            setRemoveBusy(false);
         }
     }
 
@@ -306,12 +321,14 @@
         load();  // now, so the accordion button can warn while it's closed
         setInterval(() => { if (!document.hidden) load(); }, 30 * 60 * 1000);
         $('mam-health-refresh').addEventListener('click', () => load(true));
+        $('remove-torrent-keep')?.addEventListener('click', () => removeDeleted(false));
+        $('remove-torrent-files')?.addEventListener('click', () => removeDeleted(true));
         $('mam-health').addEventListener('shown.bs.collapse', (event) => openLists.add(event.target.id));
         $('mam-health').addEventListener('hidden.bs.collapse', (event) => openLists.delete(event.target.id));
         $('mam-health').addEventListener('click', async (event) => {
             const remove = event.target.closest('[data-remove-deleted]');
             if (remove) {
-                await removeDeleted(remove);
+                openRemoveDialog(remove.dataset.removeDeleted);
                 return;
             }
             const dismiss = event.target.closest('[data-dismiss-risk]');
