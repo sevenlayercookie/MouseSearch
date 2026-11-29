@@ -3602,7 +3602,6 @@ function setMamExtras(data) {
         if (!Number.isFinite(floorBudget)) {
             budgetElement.textContent = 'N/A';
             budgetElement.removeAttribute('title');
-            budgetElement.className = '';
             return;
         }
         const size = (value) => {
@@ -3612,14 +3611,12 @@ function setMamExtras(data) {
         };
         const minRatio = Number(data.min_ratio || 1).toFixed(1);
         const vipRatio = Number(data.vip_ratio || 2).toFixed(1);
-        // Main figure: what keeps the ratio VIP needs; the hard floor in smaller text.
-        budgetElement.innerHTML = Number.isFinite(vipBudget)
-            ? `${size(vipBudget)} <span class="small text-body-secondary">to ${vipRatio} · ${size(floorBudget)} to ${minRatio}</span>`
-            : size(floorBudget);
+        // One line each: what keeps the ratio VIP needs, then MyAnonaMouse's minimum.
+        const line = (value, ratio, tone) => `<div class="${tone}">${size(value)} (to keep &gt;${ratio} ratio)</div>`;
+        budgetElement.innerHTML = (Number.isFinite(vipBudget) ? line(vipBudget, vipRatio, vipBudget === 0 ? 'text-warning-emphasis' : '') : '')
+            + line(floorBudget, minRatio, floorBudget / 1024 ** 3 < 10 ? 'text-danger' : '');
         budgetElement.title = `How much you can download before your ratio falls to ${vipRatio} (needed for VIP) `
             + `or to ${minRatio} (MyAnonaMouse's minimum). Freeleech downloads don't count.`;
-        const floorGib = floorBudget / 1024 ** 3;
-        budgetElement.className = floorGib < 10 ? 'text-danger' : vipBudget === 0 ? 'text-warning-emphasis' : '';
     }
 }
 
