@@ -1213,6 +1213,19 @@ class SeedingWatchTests(AppAuthTestCase):
         self.assertEqual(seeding.risks(), [])
         self.assertTrue(seeding.needs_client_check())
 
+    async def test_clients_answering_success_count_as_connected(self):
+        # Every client reports "success" from get_status; none of the torrents being in it means removed.
+        fake = MagicMock()
+        fake.get_status = AsyncMock(return_value={"status": "success"})
+        with patch.object(app_module, "torrent_client", fake):
+            self.assertTrue(await app_module.torrent_client_connected())
+            seeding.set_unsatisfied([unsat_row(1, "a", finished=False)])
+            risks = await seeding.check(self.fake_client({})[0], app_module.torrent_client_connected)
+        self.assertEqual(risks[0]["status_text"], "not in MouseSearch's torrent client")
+        fake.get_status = AsyncMock(return_value={"status": "error"})
+        with patch.object(app_module, "torrent_client", fake):
+            self.assertFalse(await app_module.torrent_client_connected())
+
     async def test_warnings_can_be_dismissed_by_administrators(self):
         seeding.set_unsatisfied([unsat_row(2, "b"), unsat_row(3, "c")])
         admin_client = await self.sign_in("admin", self.app.test_client())

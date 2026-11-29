@@ -100,11 +100,17 @@
 
     const STATUS_TONE = { seeding: 'text-success', elsewhere: 'text-success', downloading: 'text-primary', queued: 'text-body-secondary' };
 
+    // One unsatisfied torrent; those not seeding or downloading are tinted and can be dismissed.
     function unsatLine(item) {
+        const atRisk = item.risk && !item.dismissed;
         const tone = item.dismissed ? 'text-body-secondary' : (STATUS_TONE[item.status] || 'text-danger');
-        return `<li class="list-group-item${item.risk && !item.dismissed ? ' bonus-debit' : ''}">
-            <div>${torrentLink(item)}${item.username ? ` <span class="text-body-secondary">for ${escapeHtml(item.username)}</span>` : ''}</div>
-            <div class="text-body-secondary"><span class="${tone}">${escapeHtml(capitalize(item.status_text))}</span> · ${progressText(item)}${item.dismissed ? ' · dismissed' : ''}</div>
+        return `<li class="list-group-item d-flex justify-content-between align-items-start gap-2${atRisk ? ' bonus-debit' : ''}">
+            <div class="min-w-0">
+              <div>${torrentLink(item)}${item.username ? ` <span class="text-body-secondary">for ${escapeHtml(item.username)}</span>` : ''}</div>
+              <div class="text-body-secondary"><span class="${tone}">${escapeHtml(capitalize(item.status_text))}</span> · ${progressText(item)}${item.dismissed ? ' · dismissed' : ''}</div>
+            </div>
+            ${atRisk ? `<button type="button" class="btn btn-sm btn-link text-body-secondary p-0 flex-shrink-0" data-dismiss-risk="${escapeHtml(item.hash)}"
+              title="Stop warning about this one">Dismiss</button>` : ''}
           </li>`;
     }
 
@@ -126,18 +132,6 @@
             </div>` : '';
 
         const risks = data.seeding_risks || [];
-        const risksHtml = risks.length ? `
-            <div class="small fw-semibold mb-1">Not seeding or downloading</div>
-            <ul class="list-group small mb-3">${risks.map((risk) => `
-                <li class="list-group-item bonus-debit d-flex justify-content-between align-items-start gap-2">
-                    <div class="min-w-0">
-                      <div>${torrentLink(risk)}${risk.username ? ` <span class="text-body-secondary">for ${escapeHtml(risk.username)}</span>` : ''}</div>
-                      <div class="text-body-secondary">${escapeHtml(capitalize(risk.status_text))} · ${progressText(risk)}</div>
-                    </div>
-                    <button type="button" class="btn btn-sm btn-link text-body-secondary p-0 flex-shrink-0" data-dismiss-risk="${escapeHtml(risk.hash)}"
-                      title="Stop warning about this one">Dismiss</button>
-                  </li>`).join('')}</ul>` : '';
-
         const listed = data.unsatisfied;
         const unsatListHtml = Array.isArray(listed) && listed.length ? `
             <div class="accordion mb-3">
@@ -196,7 +190,7 @@
             </details>` : '<div class="small text-body-secondary">No wedges or gifts yet.</div>';
 
         $('mam-health-body').classList.remove('text-body-secondary');
-        $('mam-health-body').innerHTML = `${risksHtml}${unsatHtml}${unsatListHtml}
+        $('mam-health-body').innerHTML = `${unsatHtml}${unsatListHtml}
             <div class="row g-2 mb-2">${tiles}</div>
             ${facts.length ? `<div class="small text-body-secondary mb-2">${facts.join(' · ')}</div>` : ''}
             ${clients ? `<div class="small fw-semibold mt-2">Clients MyAnonaMouse sees</div><ul class="list-group list-group-flush small">${clients}</ul>` : ''}

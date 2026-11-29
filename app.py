@@ -5966,7 +5966,8 @@ async def hardcover_book_search(query: str, account: dict) -> list[dict] | None:
 
 async def torrent_client_connected() -> bool:
     try:
-        return bool(torrent_client) and (await torrent_client.get_status()).get("status") == "connected"
+        # Clients report "success" when they answer (the base class says "connected").
+        return bool(torrent_client) and (await torrent_client.get_status()).get("status") in ("success", "connected")
     except Exception:
         return False
 
