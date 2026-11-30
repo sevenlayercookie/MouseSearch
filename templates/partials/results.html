@@ -68,9 +68,8 @@
 {% endif %}
 {% endmacro %}
 
-{# The card's Download (or Request / Sign in) button. Rendered twice per card: in the desktop
-   actions column and, below 992px, under the cover (static/js/main.js may move that one beside the
-   details when that keeps the card shorter). #}
+{# The card's Download (or Request / Sign in) button: in the desktop actions column, and below
+   992px in a download_slot (see below). #}
 {% macro download_button(result, size='btn-sm') %}
                 {# can_download is decided server-side from the account's download policy. #}
                 {% set member = CURRENT_ACCOUNT if (AUTH_ENABLED and CURRENT_ACCOUNT and not IS_ADMIN) else None %}
@@ -107,6 +106,24 @@
                 {% endif %}
 {% endmacro %}
 
+{# Below 992px the button goes in whichever column is usually shorter with square covers, the same
+   column on every card: under the cover, except beside the details from 576px when Hardcover is
+   off (no Hardcover box, so the details column is the short one there). Measured in a browser. #}
+{% if hardcover_active %}
+{% set narrow_cover_classes, narrow_details_classes = 'd-lg-none', '' %}
+{% else %}
+{% set narrow_cover_classes, narrow_details_classes = 'd-sm-none', 'd-none d-sm-block d-lg-none' %}
+{% endif %}
+{% macro download_slot(result, visibility, spacing) %}
+<div class="result-download-slot {{ visibility }} {{ spacing }}" {% if CLIENT_STATUS !='CONNECTED' %}title="Torrent client is not connected."{% endif %}>
+    <div class="d-grid">
+        {{ download_button(result, 'py-2') }}
+    </div>
+    <div class="response-message-result mt-1 small"></div>
+    <div class="torrent-status-container small text-center"></div>
+</div>
+{% endmacro %}
+
 {% if pager and pager.first %}
 <div class="results-range small text-body-secondary text-center mb-2" data-results-found="{{ pager.found or '' }}">
     Showing {{ "{:,}".format(pager.first) }}–{{ "{:,}".format(pager.last) }}{% if pager.found %} of {{ "{:,}".format(pager.found) }}{% endif %}
@@ -124,7 +141,7 @@
 
     <div class="row g-0">
 
-        <div class="col-6 col-md-6 col-lg-4 pt-3 px-3 pb-0 pb-md-3 d-flex flex-column justify-content-center" data-download-column="cover">
+        <div class="col-6 col-md-6 col-lg-4 pt-3 px-3 {{ 'pb-3' if result.has_download else 'pb-0 pb-md-3' }} d-flex flex-column justify-content-center" data-download-column="cover">
             <div>
                 <img class="img-fluid results-thumb rounded" src="{{ url_for('proxy_thumbnail', url=result.thumbnail) }}"
                     alt="Thumbnail" loading="lazy"
@@ -132,14 +149,7 @@
                     onerror="handleResultThumbnailError(this);">
             </div>
             {% if result.has_download %}
-            {# Below 992px: square covers leave room under the cover, so the button goes there. #}
-            <div class="result-download-slot d-lg-none mt-2 mb-3 mb-md-0" {% if CLIENT_STATUS !='CONNECTED' %}title="Torrent client is not connected."{% endif %}>
-                <div class="d-grid">
-                    {{ download_button(result, 'py-2') }}
-                </div>
-                <div class="response-message-result mt-1 small"></div>
-                <div class="torrent-status-container small text-center"></div>
-            </div>
+            {{ download_slot(result, narrow_cover_classes, 'mt-2') }}
             {% endif %}
         </div>
 
@@ -284,6 +294,9 @@
 
             </div>
 
+            {% if result.has_download and narrow_details_classes %}
+            {{ download_slot(result, narrow_details_classes, 'mt-3') }}
+            {% endif %}
         </div>
 
         <div class="col-lg-3 d-none d-lg-block actions-column-adaptive p-3 d-flex flex-column justify-content-center">
