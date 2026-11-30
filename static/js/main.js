@@ -6107,10 +6107,13 @@ document.addEventListener("DOMContentLoaded", async function () {
         const items = [...container.querySelectorAll('.result-item')];
         if (items.length <= 1) return;
 
+        // Put the sorted cards back where they were, so the bottom pager stays below them.
+        const parent = items[0].parentNode;
+        const after = items[items.length - 1].nextSibling;
         items.sort((left, right) => compareResultItems(left, right, currentResultsSort));
         const fragment = document.createDocumentFragment();
         items.forEach(item => fragment.appendChild(item));
-        container.appendChild(fragment);
+        parent.insertBefore(fragment, after);
     }
 
     function refreshAppLogoState() {
