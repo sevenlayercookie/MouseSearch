@@ -4838,7 +4838,12 @@ def load_database():
     except: return {}
 
 def save_database(data):
-    with open(DATABASE_FILE, "w") as f: json.dump(data, f, indent=4)
+    # Written to a temporary file and swapped in, so a read never sees half a file (load_database
+    # would take that for an empty database, and the next save would drop every entry).
+    temp_path = f"{DATABASE_FILE}.tmp"
+    with open(temp_path, "w") as f:
+        json.dump(data, f, indent=4)
+    os.replace(temp_path, DATABASE_FILE)
 
 def sanitize_filename(name: str) -> str:
     sanitized = re.sub(r'[<>:"/\\|?*]', '', name)
@@ -8157,7 +8162,10 @@ async def _perform_organization(hash_val: str, *, require_stable_source: bool = 
             f"First failure: {first_failed_path} ({first_error})"
         )
     
-    metadata[hash_val]['status'] = 'organized'
+    # Re-read: other downloads may have been added while the files were linked, and saving the
+    # copy read at the start would drop them.
+    metadata = load_database()
+    metadata.setdefault(hash_val, torrent_meta)['status'] = 'organized'
     save_database(metadata)
     
     # User-friendly success message
