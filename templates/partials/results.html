@@ -68,6 +68,45 @@
 {% endif %}
 {% endmacro %}
 
+{# The card's Download (or Request / Sign in) button. Rendered twice per card: in the desktop
+   actions column and, below 992px, under the cover (static/js/main.js may move that one beside the
+   details when that keeps the card shorter). #}
+{% macro download_button(result, size='btn-sm') %}
+                {# can_download is decided server-side from the account's download policy. #}
+                {% set member = CURRENT_ACCOUNT if (AUTH_ENABLED and CURRENT_ACCOUNT and not IS_ADMIN) else None %}
+                {% set can_request = member and 'request' in member.capabilities %}
+                {% set browse_only = member and not result.can_download and not can_request %}
+                {% set needs_request = member and not result.can_download and can_request %}
+                {% if browse_only and member.guest %}
+                <a class="btn btn-outline-primary {{ size }} w-100 fw-semibold" href="{{ request.root_path }}/login"
+                    title="{{ 'Guests can only download freeleech books here. Sign in to get this one.' if 'download' in member.capabilities else 'Guests can search and browse. Sign in to download or request books.' }}">
+                    <i class="bi bi-box-arrow-in-right me-1"></i> Sign in to get this
+                </a>
+                {% elif browse_only %}
+                <button type="button" class="btn btn-outline-secondary {{ size }} w-100 fw-semibold" disabled
+                    title="This account can search and browse only.">
+                    <i class="bi bi-eye me-1"></i> Browse only
+                </button>
+                {% else %}
+                <button type="button" class="btn {{ 'btn-outline-primary' if needs_request else 'btn-primary' }} {{ size }} w-100 shadow-sm fw-semibold add-to-client-button"
+                    {% if needs_request %}data-requires-request="1"{% endif %}
+                    data-torrent-url="{{ result.download_link | safe }}" data-author="{{ result.author_info }}"
+                    data-narrator="{{ result.narrator_info }}" data-title="{{ result.title }}" data-id="{{ result.id }}" data-size="{{ result.size }}" data-seeders="{{ result.seeders }}"
+                    data-free="{{ result.free }}" data-vip-freeleech="{{ result.vip_freeleech }}"
+                    data-personal-freeleech="{{ result.personal_freeleech }}"
+                    data-fl-vip="{{ result.fl_vip }}"
+                    data-main-cat="{{ result.main_cat }}" data-series-info="{{ result.series_info | escape }}"
+                    data-catname="{{ result.catname or '' }}" data-poster-type="{{ result.poster_type or '' }}" data-filetype="{{ result.filetype or result.filetypes or '' }}" {% if
+                    CLIENT_STATUS !='CONNECTED' and not needs_request %}disabled{% endif %}>
+                    {% if needs_request %}
+                    <i class="bi bi-inbox me-1"></i> Request
+                    {% else %}
+                    <i class="bi bi-cloud-arrow-down-fill me-1"></i> Download
+                    {% endif %}
+                </button>
+                {% endif %}
+{% endmacro %}
+
 {% if pager and pager.first %}
 <div class="results-range small text-body-secondary text-center mb-2" data-results-found="{{ pager.found or '' }}">
     Showing {{ "{:,}".format(pager.first) }}–{{ "{:,}".format(pager.last) }}{% if pager.found %} of {{ "{:,}".format(pager.found) }}{% endif %}
@@ -85,13 +124,23 @@
 
     <div class="row g-0">
 
-        <div class="col-6 col-md-6 col-lg-4 pt-3 px-3 pb-0 pb-md-3 d-flex flex-column justify-content-center">
+        <div class="col-6 col-md-6 col-lg-4 pt-3 px-3 pb-0 pb-md-3 d-flex flex-column justify-content-center" data-download-column="cover">
             <div>
                 <img class="img-fluid results-thumb rounded" src="{{ url_for('proxy_thumbnail', url=result.thumbnail) }}"
                     alt="Thumbnail" loading="lazy"
                     style="width: 100%; height: auto; max-height:400px; object-fit: contain;"
                     onerror="handleResultThumbnailError(this);">
             </div>
+            {% if result.has_download %}
+            {# Below 992px: square covers leave room under the cover, so the button goes there. #}
+            <div class="result-download-slot d-lg-none mt-2 mb-3 mb-md-0" {% if CLIENT_STATUS !='CONNECTED' %}title="Torrent client is not connected."{% endif %}>
+                <div class="d-grid">
+                    {{ download_button(result, 'py-2') }}
+                </div>
+                <div class="response-message-result mt-1 small"></div>
+                <div class="torrent-status-container small text-center"></div>
+            </div>
+            {% endif %}
         </div>
 
         <div class="col-6 col-md-6 col-lg-5 p-3 d-flex flex-column justify-content-center">
@@ -242,39 +291,8 @@
             <div class="d-grid gap-2" style="width:100%" {% if CLIENT_STATUS !='CONNECTED'
                 %}title="Torrent client is not connected." {% endif %}>
 
-                {# can_download is decided server-side from the account's download policy. #}
                 {% set member = CURRENT_ACCOUNT if (AUTH_ENABLED and CURRENT_ACCOUNT and not IS_ADMIN) else None %}
-                {% set can_request = member and 'request' in member.capabilities %}
-                {% set browse_only = member and not result.can_download and not can_request %}
-                {% set needs_request = member and not result.can_download and can_request %}
-                {% if browse_only and member.guest %}
-                <a class="btn btn-outline-primary btn-sm w-100 fw-semibold" href="{{ request.root_path }}/login"
-                    title="{{ 'Guests can only download freeleech books here. Sign in to get this one.' if 'download' in member.capabilities else 'Guests can search and browse. Sign in to download or request books.' }}">
-                    <i class="bi bi-box-arrow-in-right me-1"></i> Sign in to get this
-                </a>
-                {% elif browse_only %}
-                <button type="button" class="btn btn-outline-secondary btn-sm w-100 fw-semibold" disabled
-                    title="This account can search and browse only.">
-                    <i class="bi bi-eye me-1"></i> Browse only
-                </button>
-                {% else %}
-                <button type="button" class="btn {{ 'btn-outline-primary' if needs_request else 'btn-primary' }} btn-sm w-100 shadow-sm fw-semibold add-to-client-button"
-                    {% if needs_request %}data-requires-request="1"{% endif %}
-                    data-torrent-url="{{ result.download_link | safe }}" data-author="{{ result.author_info }}"
-                    data-narrator="{{ result.narrator_info }}" data-title="{{ result.title }}" data-id="{{ result.id }}" data-size="{{ result.size }}" data-seeders="{{ result.seeders }}"
-                    data-free="{{ result.free }}" data-vip-freeleech="{{ result.vip_freeleech }}"
-                    data-personal-freeleech="{{ result.personal_freeleech }}"
-                    data-fl-vip="{{ result.fl_vip }}"
-                    data-main-cat="{{ result.main_cat }}" data-series-info="{{ result.series_info | escape }}"
-                    data-catname="{{ result.catname or '' }}" data-poster-type="{{ result.poster_type or '' }}" data-filetype="{{ result.filetype or result.filetypes or '' }}" {% if
-                    CLIENT_STATUS !='CONNECTED' and not needs_request %}disabled{% endif %}>
-                    {% if needs_request %}
-                    <i class="bi bi-inbox me-1"></i> Request
-                    {% else %}
-                    <i class="bi bi-cloud-arrow-down-fill me-1"></i> Download
-                    {% endif %}
-                </button>
-                {% endif %}
+                {{ download_button(result) }}
 
                 {# Only administrators choose a category; everyone else's downloads use the default for the book's type. #}
                 <div class="form-floating mt-1{% if member %} d-none{% endif %}">
@@ -308,12 +326,14 @@
         </div>
     </div>
 
+    {% if not result.has_download %}
     <div class="row g-0 d-lg-none">
         <div class="col-12 px-2 pb-3">
             <div class="response-message-result mt-1 small"></div>
             <div class="torrent-status-container small"></div>
         </div>
     </div>
+    {% endif %}
 </div>
 {% endfor %}
 {{ render_pager(pager, 'bottom') }}

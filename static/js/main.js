@@ -7757,10 +7757,10 @@ document.addEventListener("DOMContentLoaded", async function () {
                 }
 
                 // Update download button dataset so confirm modal reopen reflects freeleech
-                const dlBtn = resultItem.querySelector('.add-to-client-button');
-                if (dlBtn) {
+                // A card has a button for wide screens and one for narrow ones.
+                resultItem.querySelectorAll('.add-to-client-button').forEach(dlBtn => {
                     dlBtn.dataset.personalFreeleech = '1';
-                }
+                });
 
                 // Ensure a Freeleech badge exists and reflects Personal Freeleech
                 const containers = resultItem.querySelectorAll('.badge-container');
@@ -9149,6 +9149,8 @@ document.addEventListener("DOMContentLoaded", async function () {
                     if (!resultItem && downloadData.id) {
                         resultItem = document.querySelector(`.result-item[data-torrent-id="${downloadData.id}"]`);
                     }
+                    // Both of the card's buttons (wide and narrow screens) say it was added.
+                    resultItem?.querySelectorAll('.add-to-client-button').forEach(el => { el.textContent = 'Added!'; });
 
                     const resolvingHtml = `<span class="badge bg-info text-wrap"><span class="spinner-border spinner-border-sm me-1 align-middle" aria-hidden="true"></span>Added · Checking download status…</span>`;
 
