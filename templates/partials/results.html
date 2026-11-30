@@ -231,7 +231,7 @@
                     data-personal-freeleech="{{ result.personal_freeleech }}"
                     data-fl-vip="{{ result.fl_vip }}"
                     data-main-cat="{{ result.main_cat }}" data-series-info="{{ result.series_info | escape }}"
-                    data-catname="{{ result.catname or '' }}" data-filetype="{{ result.filetype or result.filetypes or '' }}" {% if
+                    data-catname="{{ result.catname or '' }}" data-poster-type="{{ result.poster_type or '' }}" data-filetype="{{ result.filetype or result.filetypes or '' }}" {% if
                     CLIENT_STATUS !='CONNECTED' and not needs_request %}disabled{% endif %}>
                     {% if needs_request %}
                     <i class="bi bi-inbox me-1"></i> Request

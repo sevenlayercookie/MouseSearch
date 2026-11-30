@@ -323,6 +323,7 @@ For book enrichment only, the minimum required scope is `read:catalog:search`. L
 | `AUTO_ORGANIZE_ON_SCHEDULE` | No | Set to `true` to enable scheduled auto-organization. Defaults to `false`. |
 | `AUTO_ORGANIZE_INTERVAL_HOURS` | No | Number of hours between scheduled organization scans (only applies if `AUTO_ORGANIZE_ON_SCHEDULE` is `true`). Defaults to `1`. |
 | `AUTO_ORGANIZE_USE_COPY` | No | Set to `true` to copy files instead of hardlinking. Useful if download/organize paths are on different filesystems. Defaults to `false`. |
+| `AUTO_ORGANIZE_SAVE_COVER` | No | Set to `true` to save each book's MyAnonaMouse cover as `cover.jpg` (or `.png`/`.webp`) in its organized folder. Never replaces an existing cover file. Defaults to `false`. |
 | `DEFAULT_RELATIVE_PATH_TEMPLATE` | No | Default relative folder template used for organization paths. Supports `{Author}`, `{AuthorLastFirst}`, `{FirstAuthor}`, `{FirstAuthorLastFirst}`, `{Narrator}`, `{Series}`, `{SeriesNumber}`, `{Title}`, `{Category}`, `{Genre}`, `{Format}`, and `{Year}` tokens, plus optional text such as `{ - Series}` (see [Path Customization](#path-customization)). Defaults to `{Author}/{Title}`. |
 | `ORGANIZED_PATH` | If auto-organization is enabled | The default *container* path for your organized library (e.g., `/downloads/organized/`). Additional destination paths can be configured from the Settings UI and assigned to media types. |
 | `LOCAL_TORRENT_DOWNLOAD_PATH` | If auto-organization is enabled | The local path MouseSearch can access for completed torrent files (e.g., `/downloads/torrents/`). |
@@ -540,6 +541,7 @@ You can control two separate aspects of auto-organization:
 - **`AUTO_ORGANIZE_ON_SCHEDULE`**: Periodically check for unorganized files at a configurable interval (mainly used as a backup to the ON_ADD functionality).
 - **`AUTO_ORGANIZE_INTERVAL_HOURS`**: How often (in hours) to run the scheduled organization scan (defaults to 1 hour).
 - **`AUTO_ORGANIZE_USE_COPY`**: If set to true, MouseSearch will copy files instead of hardlinking them. Enable this if your downloads and organized library reside on different filesystems/disks.
+- **`AUTO_ORGANIZE_SAVE_COVER`** ("Save Cover Image" in the UI): Saves the book's MyAnonaMouse cover as `cover.jpg` (or `.png`/`.webp`) in each organized book's folder, for apps like Audiobookshelf. An existing cover file is never replaced.
 - **Default Organized Destination Path (UI)**: Base destination path used for organization and as a fallback when no media-type mapping is configured.
 - **Additional Destination Paths (UI)**: Optional extra destination roots; each can be marked as the default for one media type.
 

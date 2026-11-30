@@ -1197,6 +1197,7 @@ FALLBACK_CONFIG = {
     "AUTO_ORGANIZE_ON_SCHEDULE": False,
     "AUTO_ORGANIZE_INTERVAL_HOURS": 1,
     "AUTO_ORGANIZE_USE_COPY": False,
+    "AUTO_ORGANIZE_SAVE_COVER": False,
     "HAPTICS_ENABLED": True,
     "ENABLE_DYNAMIC_IP_UPDATE": False,
     "DYNAMIC_IP_CHECK_INTERVAL_SECONDS": 300,
@@ -1911,6 +1912,7 @@ def load_config():
         "AUTO_ORGANIZE_ON_ADD",
         "AUTO_ORGANIZE_ON_SCHEDULE",
         "AUTO_ORGANIZE_USE_COPY",
+        "AUTO_ORGANIZE_SAVE_COVER",
         "HAPTICS_ENABLED",
         "ENABLE_DYNAMIC_IP_UPDATE",
         "MAM_PROXY_ENABLED",
@@ -4429,6 +4431,8 @@ async def _add_torrent_to_client(
     filetype = incoming_data.get('filetype', '')
     # Publication year (from Hardcover enrichment) for the {Year} token.
     year = normalize_release_year(incoming_data.get('year'))
+    # MAM's cover image type, so the organizer can save the cover next to the files.
+    poster_type = str(incoming_data.get('poster_type') or '').strip()[:40]
     id = incoming_data.get('id', '0')
     category = incoming_data.get('category', app.config.get("TORRENT_CLIENT_CATEGORY", ""))
     torrent_size_str = incoming_data.get('size', '0 GiB')  # e.g., "1.5 GiB"
@@ -4568,6 +4572,7 @@ async def _add_torrent_to_client(
                 "catname": catname,
                 "filetype": filetype,
                 "year": year,
+                "poster_type": poster_type,
                 "download_link": download_link,
                 "custom_relative_path": custom_relative_path,
                 "custom_destination_path": custom_destination_path,
@@ -4641,6 +4646,7 @@ async def _add_torrent_to_client(
                 "catname": catname,
                 "filetype": filetype,
                 "year": year,
+                "poster_type": poster_type,
                 "download_link": download_link,
                 "custom_relative_path": custom_relative_path,
                 "custom_destination_path": custom_destination_path,
@@ -7639,6 +7645,7 @@ async def update_settings():
         "AUTO_ORGANIZE_ON_ADD",
         "AUTO_ORGANIZE_ON_SCHEDULE",
         "AUTO_ORGANIZE_USE_COPY",
+        "AUTO_ORGANIZE_SAVE_COVER",
         "HAPTICS_ENABLED",
         "HARDCOVER_ENRICHMENT_ENABLED",
         "ENABLE_DYNAMIC_IP_UPDATE",
@@ -7998,6 +8005,119 @@ async def wait_for_stable_source_tree(
 
         await asyncio.sleep(poll_interval_seconds)
 
+# --- Covers saved next to organized books ---
+
+COVER_IMAGE_EXTENSIONS = ("jpg", "jpeg", "png", "webp", "gif")
+COVER_MAX_BYTES = 20 * 1024 * 1024
+POSTER_TYPE_EXTENSIONS = {
+    "image/jpeg": "jpeg", "image/jpg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp",
+}
+
+
+def mam_cover_url(torrent_id, poster_type) -> str | None:
+    """MAM's large cover for a torrent, as the book details dialog shows it."""
+    tid = str(torrent_id or "").strip()
+    if not tid.isdigit() or int(tid) <= 0:
+        return None
+    ext = POSTER_TYPE_EXTENSIONS.get(str(poster_type or "").strip().lower(), "jpeg")
+    # A '0' timestamp redirects to the newest version of the cover.
+    return f"https://cdn.myanonamouse.net/t/p/0/large/{tid}.{ext}"
+
+
+def image_extension(data: bytes) -> str | None:
+    """The file extension for image bytes, judged by their contents rather than any header."""
+    if data.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    return None
+
+
+async def fetch_mam_image(url: str) -> tuple[bytes, str] | None:
+    """An image from MAM's CDN as (bytes, extension), sharing the cover cache the pages use."""
+    cache_enabled = app.config.get("ENABLE_FILESYSTEM_THUMBNAIL_CACHE", True)
+    cache_path = os.path.join(THUMB_CACHE_DIR, hashlib.md5(url.encode()).hexdigest())
+    if cache_enabled and os.path.exists(cache_path) and time.time() - os.path.getmtime(cache_path) < 2592000:
+        data = await asyncio.to_thread(Path(cache_path).read_bytes)
+        ext = image_extension(data)
+        if ext:
+            return data, ext
+
+    if UPSTREAM_CLIENT is None:
+        return None
+    await ensure_mam_session_cookie()
+    async with FETCH_SEMAPHORE:
+        current_url = url
+        for _ in range(4):
+            response = await send_mam_stream(
+                "GET",
+                current_url,
+                cookies=mam_session_cookies if is_mam_host(current_url) else None,
+                follow_redirects=False,
+            )
+            try:
+                if response.status_code in (301, 302, 303, 307, 308):
+                    location = response.headers.get("Location")
+                    if not location:
+                        return None
+                    from urllib.parse import urljoin
+                    current_url = urljoin(current_url, location)
+                    continue
+                if response.status_code != 200:
+                    app.logger.info(f"[ORGANIZE] Cover not available ({response.status_code}): {current_url}")
+                    return None
+                chunks, size = [], 0
+                async for chunk in response.aiter_bytes():
+                    size += len(chunk)
+                    if size > COVER_MAX_BYTES:
+                        app.logger.info(f"[ORGANIZE] Cover larger than {COVER_MAX_BYTES} bytes, skipped: {current_url}")
+                        return None
+                    chunks.append(chunk)
+            finally:
+                await response.aclose()
+            data = b"".join(chunks)
+            ext = image_extension(data)
+            if not ext:
+                return None
+            if cache_enabled:
+                try:
+                    os.makedirs(THUMB_CACHE_DIR, exist_ok=True)
+                    temp_path = f"{cache_path}.tmp"
+                    await asyncio.to_thread(Path(temp_path).write_bytes, data)
+                    os.replace(temp_path, cache_path)
+                except OSError as exc:
+                    app.logger.debug(f"[ORGANIZE] Couldn't cache cover {url}: {exc}")
+            return data, ext
+    return None
+
+
+async def save_organized_cover(dest_path: Path, torrent_meta: dict) -> Path | None:
+    """Save MAM's cover as cover.<ext> in an organized book's folder. Never fails the organize."""
+    try:
+        if any((dest_path / f"cover.{ext}").exists() for ext in COVER_IMAGE_EXTENSIONS):
+            return None  # one saved earlier, or the user's own
+        url = mam_cover_url(torrent_meta.get("mid"), torrent_meta.get("poster_type"))
+        if not url:
+            return None
+        image = await fetch_mam_image(url)
+        if not image:
+            return None
+        data, ext = image
+        target = dest_path / f"cover.{ext}"
+        temp_path = dest_path / f".cover.{ext}.tmp"
+        await asyncio.to_thread(temp_path.write_bytes, data)
+        os.replace(temp_path, target)
+        app.logger.info(f"[ORGANIZE] Saved cover: {target}")
+        return target
+    except Exception as exc:
+        app.logger.warning(f"[ORGANIZE] Couldn't save the cover for '{torrent_meta.get('title', 'Unknown')}': {exc}")
+        return None
+
+
 async def _perform_organization(hash_val: str, *, require_stable_source: bool = False) -> tuple[bool, str]:
     """
     Performs the file organization for a given torrent hash.
@@ -8164,6 +8284,10 @@ async def _perform_organization(hash_val: str, *, require_stable_source: bool = 
             f"First failure: {first_failed_path} ({first_error})"
         )
     
+    # Only into a book's own folder: with no subfolder every book would share one cover file.
+    if app.config.get("AUTO_ORGANIZE_SAVE_COVER") and rel_path:
+        await save_organized_cover(dest_path, torrent_meta)
+
     # Re-read: other downloads may have been added while the files were linked, and saving the
     # copy read at the start would drop them.
     metadata = load_database()
@@ -8766,6 +8890,7 @@ async def watch_add_torrent(item: dict, *, category: str, use_wedge: bool, owner
         'series_info': item.get('series_info', ''),
         'catname': item.get('catname', '') or '',
         'filetype': item.get('filetype', '') or '',
+        'poster_type': item.get('poster_type', '') or '',
         'free': item.get('free', 0) or 0,
         'vip_freeleech': item.get('vip_freeleech', 0) or 0,
         'personal_freeleech': item.get('personal_freeleech', 0) or 0,

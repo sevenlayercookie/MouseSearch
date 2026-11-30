@@ -417,6 +417,25 @@
               </div>
             </div>
 
+            <div class="card mb-3 border-secondary-subtle">
+              <div
+                class="card-header border-bottom-0 bg-transparent d-flex justify-content-between align-items-center py-2 cursor-pointer noselect"
+                onclick="toggleCardSwitch('AUTO_ORGANIZE_SAVE_COVER')">
+                <span class="d-flex small fw-bold">
+                  <i class="bi bi-image me-2"></i> Save Cover Image
+                </span>
+                <div class="form-check form-switch m-0">
+                  <input class="form-check-input" type="checkbox" id="AUTO_ORGANIZE_SAVE_COVER"
+                    name="AUTO_ORGANIZE_SAVE_COVER" {% if AUTO_ORGANIZE_SAVE_COVER %}checked{% endif %}
+                    onclick="event.stopPropagation()">
+                </div>
+              </div>
+              <div class="card-body border-top pt-2 pb-2 small text-body-secondary">
+                <p class="mb-0">Saves the book's MyAnonaMouse cover as <code>cover.jpg</code> (or <code>.png</code>/<code>.webp</code>)
+                  in each organized book's folder, for apps like Audiobookshelf. An existing cover file is never replaced.</p>
+              </div>
+            </div>
+
             <hr class="settings-divider my-4">
 
             <div id="path-configuration-container">

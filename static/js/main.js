@@ -8514,6 +8514,8 @@ document.addEventListener("DOMContentLoaded", async function () {
             // server so it can render the template itself on the schedule-only path.
             catname: button.dataset.catname || '',
             filetype: button.dataset.filetype || '',
+            // MAM's cover image type, so "Save cover" can fetch the right file after organizing.
+            poster_type: button.dataset.posterType || '',
             year: getHardcoverReleaseYearForTorrent(button.dataset.id, resultItem),
 
             // Freeleech flags (used by confirm modal UI)
@@ -8879,6 +8881,7 @@ document.addEventListener("DOMContentLoaded", async function () {
         dlBtn.dataset.seriesInfo = data.series_info;
         dlBtn.dataset.catname = data.catname || '';
         dlBtn.dataset.filetype = data.filetype || data.filetypes || '';
+        dlBtn.dataset.posterType = data.poster_type || '';
         dlBtn.dataset.free = data.free;
         dlBtn.dataset.vipFreeleech = data.vip_freeleech;
         dlBtn.dataset.personalFreeleech = data.personal_freeleech;
