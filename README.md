@@ -505,6 +505,8 @@ MouseSearch supports configurable default organization templates via Settings ->
 
   Tokens that have no value collapse out of the path rather than leaving an empty folder level, so `{Author}/{Series}/{Title}` yields `Frank Herbert/Dune` for a standalone book. To reproduce a `Audiobooks/Science Fiction/Frank Herbert/Dune` layout, use `{Category}/{Genre}/{Author}/{Title}`.
 
+  **No subfolder:** a template of just `.` (choose **No subfolder** in the template's **+ Token** menu) puts the files straight into the destination folder, for example a Calibre auto-add folder. It works as the global template, as one media type's template override (e.g. e-books flat, audiobooks in folders), or for a single download. **Save Cover Image** is skipped for these, since every book would share one `cover.jpg`. A blank template still means the default.
+
   **Series-number padding:** `{SeriesNumber}` stays unpadded. Use `{SeriesNumber:02}` or an optional group like `{ #SeriesNumber:02}` to add leading zeros. Fractional positions keep their fraction (`1.5` → `01.5`), larger positions are never truncated, and absent numbers stay blank. Non-numeric positions are left unchanged. This changes new organization paths; existing folders are not renamed.
 
   **Optional text:** put fixed text inside the braces, next to the token name, to include it only when that token has a value. `{prefix Token suffix}` renders as `prefix + value + suffix`, or nothing at all when the token is empty. For example, `{Author}/{Title}{ - Series}{ #SeriesNumber}{ (Year)}` yields:

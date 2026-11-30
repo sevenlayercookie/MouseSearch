@@ -5015,9 +5015,13 @@ _REL_PATH_TOKEN_NAME_RE = re.compile(
 )
 
 
+NO_SUBFOLDER_TEMPLATE = "."
+
+
 def build_relative_path_from_template(template, values):
     """
     Render a relative path template ("{Author}/{Genre}/{Title}") from token values.
+    The template "." (NO_SUBFOLDER_TEMPLATE) renders as "." and means no subfolder.
 
     Values are expected to be pre-sanitized. A brace group may wrap literal text
     around a token name ("{ - Series}", "{ (Year)}"); the whole group renders only
@@ -8178,6 +8182,14 @@ async def _perform_organization(hash_val: str, *, require_stable_source: bool = 
             rel_path = str(Path(sanitize_filename(torrent_meta.get('author') or '')) / sanitize_filename(torrent_meta.get('title') or ''))
         dest_path = organized_path / rel_path
     # --- CHANGED LOGIC END ---
+
+    # "." puts the files straight into the destination folder (e.g. a Calibre auto-add folder).
+    rel_parts = [part for part in str(rel_path).replace("\\", "/").split("/") if part not in ("", ".")]
+    if ".." in rel_parts:
+        app.logger.error(f"[ORGANIZE] Refusing a path that leaves the destination folder: {rel_path}")
+        return False, f"Invalid relative path: {rel_path}"
+    rel_path = "/".join(rel_parts)
+    dest_path = organized_path / rel_path if rel_path else organized_path
     
     stable_snapshot = None
     if require_stable_source:

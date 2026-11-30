@@ -1879,6 +1879,16 @@ function normalizeRelPathTemplate(template) {
     return String(template || "").replace(/\\/g, '/');
 }
 
+/** A template of "." puts files straight into the destination folder. Mirrors NO_SUBFOLDER_TEMPLATE in app.py. */
+const NO_SUBFOLDER_TEMPLATE = '.';
+
+/** A rendered relative path for previews, spelling out what "." means. */
+function relPathForDisplay(path) {
+    return String(path || '').trim() === NO_SUBFOLDER_TEMPLATE
+        ? '(no subfolder: files go straight into the destination folder)'
+        : String(path || '');
+}
+
 const MAIN_CAT_DISPLAY_NAMES = {
     13: 'Audiobooks',
     14: 'Ebooks',
@@ -2469,6 +2479,33 @@ function createTemplateTokenEditor({ input, fallback = () => DEFAULT_REL_PATH_TE
             li.appendChild(btn);
             addMenu.appendChild(li);
         });
+
+        // Not a token: replaces the whole template, e.g. for a Calibre auto-add folder.
+        const divider = document.createElement('li');
+        divider.innerHTML = '<hr class="dropdown-divider">';
+        const li = document.createElement('li');
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'dropdown-item template-token-add-item';
+        const title = document.createElement('span');
+        title.className = 'template-token-add-label';
+        title.textContent = 'No subfolder';
+        if (normalizeRelPathTemplate(used).trim() === NO_SUBFOLDER_TEMPLATE) {
+            const check = document.createElement('i');
+            check.className = 'bi bi-check2 template-token-add-used';
+            title.appendChild(check);
+        }
+        const detail = document.createElement('span');
+        detail.className = 'template-token-add-detail';
+        detail.textContent = 'Put files straight into the destination folder (replaces the template)';
+        btn.append(title, detail);
+        btn.addEventListener('click', () => {
+            input.value = NO_SUBFOLDER_TEMPLATE;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            onChange(NO_SUBFOLDER_TEMPLATE);
+        });
+        li.appendChild(btn);
+        addMenu.append(divider, li);
     }
 
     // --- caret -------------------------------------------------------------
@@ -4723,7 +4760,7 @@ document.addEventListener("DOMContentLoaded", async function () {
         // Built the same way the real path is, so stray separators preview honestly.
         const updatePathPreview = () => {
             const template = relTemplateInput.value?.trim() || DEFAULT_REL_PATH_TEMPLATE;
-            previewOutput.textContent = buildRelativePathFromTemplate(template, previewData);
+            previewOutput.textContent = relPathForDisplay(buildRelativePathFromTemplate(template, previewData));
         };
 
         relTemplateInput.addEventListener('input', updatePathPreview);
@@ -7247,7 +7284,7 @@ document.addEventListener("DOMContentLoaded", async function () {
             rootSpan.textContent = `${effectiveRoot}/`;
             const relSpan = document.createElement('span');
             relSpan.className = 'category-override-preview-rel';
-            relSpan.textContent = rendered;
+            relSpan.textContent = relPathForDisplay(rendered);
             previewEl.append(rootSpan, relSpan);
         }
 
@@ -7501,7 +7538,7 @@ document.addEventListener("DOMContentLoaded", async function () {
 
     function updateConfirmPathPreview() {
         if (previewSpan && confirmInput) {
-            previewSpan.textContent = confirmInput.value || '';
+            previewSpan.textContent = relPathForDisplay(confirmInput.value || '');
         }
         if (confirmDestinationRoot) {
             const root = String(confirmDestinationSelect?.value || '').trim();
