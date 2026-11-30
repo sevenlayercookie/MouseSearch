@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import app as module
+from clients.deluge import DelugeClient
 
 
 class OrganizeKeepsConcurrentDownloadsTests(unittest.IsolatedAsyncioTestCase):
@@ -56,6 +57,79 @@ class CategoryRouteTests(unittest.IsolatedAsyncioTestCase):
                 response = await module.client_categories()
         self.assertEqual(response.status_code, 200)
         self.assertEqual(await response.get_json(), {})
+
+
+def deluge(answers):
+    client = DelugeClient.__new__(DelugeClient)
+    calls = []
+
+    async def request(method, params=None, *, quiet=False):
+        calls.append(method)
+        answer = answers.get(method)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer(params) if callable(answer) else answer
+    client._request = request
+    return client, calls
+
+
+class DelugeVersionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_adding_returns_the_hash_deluge_gives(self):
+        # Deluge drops the MID comment, so the hash is the only way back to the torrent.
+        client, _ = deluge({"core.add_torrent_url": "ABC" + "0" * 37})
+        result = await client.add_torrent("http://mam/tor/download.php/x?tid=1", "", mid="1")
+        self.assertEqual(result["hash"], "abc" + "0" * 37)
+
+    async def test_deluge_13_version_fallback_logs_no_error(self):
+        client = DelugeClient({"TORRENT_CLIENT_URL": "http://127.0.0.1:1", "TORRENT_CLIENT_PASSWORD": "x"})
+        responses = iter([{"result": None, "error": {"message": "Unknown method"}, "id": 1},
+                          {"result": "1.3.15", "error": None, "id": 2}])
+
+        class Response:
+            cookies = {}
+            status_code = 200
+            def __init__(self): self.body = next(responses)
+            def raise_for_status(self): pass
+            def json(self): return self.body
+
+        class Http:
+            def __init__(self, *a, **k): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *a): pass
+            async def post(self, *a, **k): return Response()
+
+        with patch("clients.deluge.httpx.AsyncClient", Http), self.assertNoLogs("clients.deluge", level="WARNING"):
+            self.assertEqual(await client.get_api_version(), "1.3.15")
+
+    async def test_libtorrent_2s_skipped_announce_is_reannounced_once_a_day(self):
+        mam = "a" * 40
+        status = {"text": "Error: skipping tracker announce (unreachable)"}
+
+        def torrents(params):
+            return {mam: {"name": "Alice", "progress": 100, "state": "Seeding", "tracker_status": status["text"],
+                          "tracker_host": "myanonamouse.net"}}
+
+        def reannounce(params):
+            status["text"] = "Error: torrent not registered with this tracker"
+
+        client, calls = deluge({"core.get_torrents_status": torrents, "core.force_reannounce": reannounce})
+        with patch("clients.deluge.asyncio.sleep", AsyncMock()):
+            self.assertEqual(await client.get_tracker_messages([mam]), {mam: "torrent not registered with this tracker"})
+            status["text"] = "Error: skipping tracker announce (unreachable)"
+            # Remembered, without another announce.
+            self.assertEqual(await client.get_tracker_messages([mam]), {mam: "torrent not registered with this tracker"})
+        self.assertEqual(calls.count("core.force_reannounce"), 1)
+
+    async def test_a_tracker_thats_really_unreachable_stays_unreachable(self):
+        mam = "a" * 40
+
+        def torrents(params):
+            return {mam: {"name": "Alice", "progress": 100, "state": "Seeding",
+                          "tracker_status": "Error: skipping tracker announce (unreachable)", "tracker_host": "myanonamouse.net"}}
+
+        client, _ = deluge({"core.get_torrents_status": torrents, "core.force_reannounce": None})
+        with patch("clients.deluge.asyncio.sleep", AsyncMock()):
+            self.assertEqual(await client.get_tracker_messages([mam]), {mam: "skipping tracker announce (unreachable)"})
 
 
 if __name__ == "__main__":

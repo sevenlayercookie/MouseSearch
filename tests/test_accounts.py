@@ -1507,7 +1507,7 @@ class TrackerMessageTests(AppAuthTestCase):
         de = DelugeClient.__new__(DelugeClient)
         calls = []
 
-        async def request(method, params=None):
+        async def request(method, params=None, *, quiet=False):
             calls.append(method)
             if method == "daemon.get_version":
                 raise Exception("Deluge API Error: Unknown method")
