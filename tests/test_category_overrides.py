@@ -35,7 +35,8 @@ class CategoryOverrideTests(unittest.TestCase):
     def test_migration_only_fills_gaps_and_is_idempotent(self):
         self.config["CATEGORY_OVERRIDES"] = []
         once = migrate_type_specific_paths_to_overrides(self.config)
-        self.assertEqual(once, [{"main_cat": "13", "root_path": "/library/audio-legacy", "rel_path_template": "", "link_mode": ""}])
+        # No template of its own (None): the type uses the global template.
+        self.assertEqual(once, [{"main_cat": "13", "root_path": "/library/audio-legacy", "rel_path_template": None, "link_mode": ""}])
         self.config["CATEGORY_OVERRIDES"] = once
         self.assertEqual(migrate_type_specific_paths_to_overrides(self.config), once)
 
@@ -50,7 +51,8 @@ class CategoryOverrideTests(unittest.TestCase):
             {"main_cat": "14", "root_path": "/dupe"},
             "junk",
         ])
-        self.assertEqual(rows, [{"main_cat": "14", "root_path": "", "rel_path_template": "", "link_mode": "copy"}])
+        # A block without a template has its template switch off (None), not a blank one.
+        self.assertEqual(rows, [{"main_cat": "14", "root_path": "", "rel_path_template": None, "link_mode": "copy"}])
 
 
 if __name__ == "__main__":

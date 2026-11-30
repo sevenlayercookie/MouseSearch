@@ -1868,24 +1868,31 @@ const DEFAULT_REL_PATH_TEMPLATE = "{Author}/{Title}";
 // Seeded from the server-rendered REL_PATH_TEMPLATE ("Default Relative Path" in
 // Settings) so the configured value is available before the settings form is
 // snapshotted, then kept in sync as the user edits and saves that setting.
-let savedRelPathTemplate = String(window.REL_PATH_TEMPLATE || "").trim() || DEFAULT_REL_PATH_TEMPLATE;
+// Blank is a real setting: no subfolder.
+let savedRelPathTemplate = String(window.REL_PATH_TEMPLATE ?? DEFAULT_REL_PATH_TEMPLATE).trim();
 
 function setSavedRelPathTemplate(value) {
-    const normalized = normalizeRelPathTemplate(value || DEFAULT_REL_PATH_TEMPLATE);
-    savedRelPathTemplate = normalized || DEFAULT_REL_PATH_TEMPLATE;
+    savedRelPathTemplate = normalizeRelPathTemplate(value ?? '').trim();
 }
 
 function normalizeRelPathTemplate(template) {
     return String(template || "").replace(/\\/g, '/');
 }
 
-/** A template of "." puts files straight into the destination folder. Mirrors NO_SUBFOLDER_TEMPLATE in app.py. */
+/**
+ * A blank template puts files straight into the destination folder. For one download it is sent
+ * as "." (NO_SUBFOLDER_TEMPLATE in app.py), because a blank per-download path means "use the
+ * configured template".
+ */
 const NO_SUBFOLDER_TEMPLATE = '.';
+const NO_SUBFOLDER_TEXT = 'No subfolder: files go straight into the destination folder';
 
-/** A rendered relative path for previews, spelling out what "." means. */
-function relPathForDisplay(path) {
-    return String(path || '').trim() === NO_SUBFOLDER_TEMPLATE
-        ? '(no subfolder: files go straight into the destination folder)'
+/** A rendered relative path for previews, spelling out what a blank template means. */
+function relPathForDisplay(path, template = null) {
+    const rendered = String(path || '').trim();
+    const blankTemplate = template !== null && !normalizeRelPathTemplate(template).trim();
+    return rendered === NO_SUBFOLDER_TEMPLATE || (!rendered && blankTemplate)
+        ? `(${NO_SUBFOLDER_TEXT.toLowerCase()})`
         : String(path || '');
 }
 
@@ -2079,7 +2086,7 @@ function templateHasToken(template, token) {
 }
 
 function getRelPathTemplateValue() {
-    return savedRelPathTemplate || DEFAULT_REL_PATH_TEMPLATE;
+    return savedRelPathTemplate;
 }
 
 /**
@@ -2138,12 +2145,13 @@ function splitRelPathTemplate(text) {
  *
  * options:
  *   input        the text input holding the template (required)
- *   fallback     template to show when the input is empty (e.g. the global default)
+ *   fallback     template to show when the input is empty (none by default: blank is a choice)
+ *   emptyText    placeholder shown in an empty field (default: what a blank template means)
  *   tokenValues  optional {token: resolvedValue} used for tooltips, and to mark
  *                menu entries for tokens the current item has no value for
  *   onChange     called with the new template after any edit
  */
-function createTemplateTokenEditor({ input, fallback = () => DEFAULT_REL_PATH_TEMPLATE, tokenValues = null, onChange = () => {} }) {
+function createTemplateTokenEditor({ input, fallback = () => '', emptyText = NO_SUBFOLDER_TEXT, tokenValues = null, onChange = () => {} }) {
     const wrap = document.createElement('div');
     wrap.className = 'template-token-editor-wrap';
 
@@ -2371,8 +2379,8 @@ function createTemplateTokenEditor({ input, fallback = () => DEFAULT_REL_PATH_TE
     }
 
     function decoratePills() {
-        // Shown only when the field is emptied, i.e. "no override, inherit this".
-        editor.dataset.placeholder = normalizeRelPathTemplate(fallback() || '');
+        // Shown only when the field is empty: a blank template means no subfolder.
+        editor.dataset.placeholder = emptyText || normalizeRelPathTemplate(fallback() || '');
         const values = currentValues();
         pillsIn().forEach(pill => {
             const spec = REL_PATH_TOKEN_SPECS.get(pill.dataset.base);
@@ -2479,33 +2487,6 @@ function createTemplateTokenEditor({ input, fallback = () => DEFAULT_REL_PATH_TE
             li.appendChild(btn);
             addMenu.appendChild(li);
         });
-
-        // Not a token: replaces the whole template, e.g. for a Calibre auto-add folder.
-        const divider = document.createElement('li');
-        divider.innerHTML = '<hr class="dropdown-divider">';
-        const li = document.createElement('li');
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'dropdown-item template-token-add-item';
-        const title = document.createElement('span');
-        title.className = 'template-token-add-label';
-        title.textContent = 'No subfolder';
-        if (normalizeRelPathTemplate(used).trim() === NO_SUBFOLDER_TEMPLATE) {
-            const check = document.createElement('i');
-            check.className = 'bi bi-check2 template-token-add-used';
-            title.appendChild(check);
-        }
-        const detail = document.createElement('span');
-        detail.className = 'template-token-add-detail';
-        detail.textContent = 'Put files straight into the destination folder (replaces the template)';
-        btn.append(title, detail);
-        btn.addEventListener('click', () => {
-            input.value = NO_SUBFOLDER_TEMPLATE;
-            input.dispatchEvent(new Event('input', { bubbles: true }));
-            onChange(NO_SUBFOLDER_TEMPLATE);
-        });
-        li.appendChild(btn);
-        addMenu.append(divider, li);
     }
 
     // --- caret -------------------------------------------------------------
@@ -4619,7 +4600,7 @@ document.addEventListener("DOMContentLoaded", async function () {
             settingsSnapshot[name] = values;
         });
         settingsDirty = false;
-        setSavedRelPathTemplate(settingsSnapshot.REL_PATH_TEMPLATE || DEFAULT_REL_PATH_TEMPLATE);
+        setSavedRelPathTemplate(settingsSnapshot.REL_PATH_TEMPLATE ?? '');
     }
 
     function restoreSettingsSnapshot() {
@@ -4669,7 +4650,7 @@ document.addEventListener("DOMContentLoaded", async function () {
         isRestoringSettings = false;
         settingsDirty = false;
         updateDependentFields();
-        setSavedRelPathTemplate(settingsSnapshot.REL_PATH_TEMPLATE || DEFAULT_REL_PATH_TEMPLATE);
+        setSavedRelPathTemplate(settingsSnapshot.REL_PATH_TEMPLATE ?? '');
         syncHapticsState();
         const relTemplateInput = document.getElementById('REL_PATH_TEMPLATE');
         if (relTemplateInput) relTemplateInput.dispatchEvent(new Event('input', { bubbles: true }));
@@ -4759,8 +4740,8 @@ document.addEventListener("DOMContentLoaded", async function () {
 
         // Built the same way the real path is, so stray separators preview honestly.
         const updatePathPreview = () => {
-            const template = relTemplateInput.value?.trim() || DEFAULT_REL_PATH_TEMPLATE;
-            previewOutput.textContent = relPathForDisplay(buildRelativePathFromTemplate(template, previewData));
+            const template = relTemplateInput.value?.trim() || '';
+            previewOutput.textContent = relPathForDisplay(buildRelativePathFromTemplate(template, previewData), template);
         };
 
         relTemplateInput.addEventListener('input', updatePathPreview);
@@ -4768,7 +4749,6 @@ document.addEventListener("DOMContentLoaded", async function () {
         // Same token editor as the confirm modal and the category override blocks.
         const globalTemplateEditor = createTemplateTokenEditor({
             input: relTemplateInput,
-            fallback: () => DEFAULT_REL_PATH_TEMPLATE,
             onChange: () => {
                 updatePathPreview();
                 if (!isRestoringSettings) settingsDirty = true;
@@ -7031,7 +7011,8 @@ document.addEventListener("DOMContentLoaded", async function () {
         return {
             main_cat: mainCat,
             root_path: String(entry?.root_path || '').trim(),
-            rel_path_template: String(entry?.rel_path_template || '').trim(),
+            // null: the template switch is off (use the global one); '': no subfolder.
+            rel_path_template: entry?.rel_path_template == null ? null : String(entry.rel_path_template).trim(),
             link_mode: (linkMode === 'copy' || linkMode === 'hardlink') ? linkMode : ''
         };
     }
@@ -7129,7 +7110,7 @@ document.addEventListener("DOMContentLoaded", async function () {
     function categoryOverrideSummary(state) {
         const bits = [];
         if (state.root_path) bits.push('custom root');
-        if (state.rel_path_template) bits.push('custom template');
+        if (state.rel_path_template != null) bits.push(state.rel_path_template ? 'custom template' : 'no subfolder');
         if (state.link_mode) bits.push('custom link mode');
         return bits.length ? `· ${bits.join(' · ')}` : '· inherits everything';
     }
@@ -7207,12 +7188,10 @@ document.addEventListener("DOMContentLoaded", async function () {
         const templateInput = document.createElement('input');
         templateInput.type = 'text';
         templateInput.className = 'form-control form-control-sm font-monospace mt-2 d-none category-override-template';
-        templateInput.placeholder = getRelPathTemplateValue();
-        templateInput.value = entry.rel_path_template;
+        templateInput.value = entry.rel_path_template ?? '';
 
         const templateEditor = createTemplateTokenEditor({
             input: templateInput,
-            fallback: () => getRelPathTemplateValue(),
             onChange: () => { syncBlock(); markDirty(); }
         });
         templateEditor.element.appendChild(templateInput);
@@ -7246,14 +7225,14 @@ document.addEventListener("DOMContentLoaded", async function () {
         block.append(valueInput, header, collapse);
 
         rootToggle.input.checked = Boolean(entry.root_path);
-        templateToggle.input.checked = Boolean(entry.rel_path_template);
+        templateToggle.input.checked = entry.rel_path_template != null;
         linkToggle.input.checked = Boolean(entry.link_mode);
 
         const markDirty = () => { if (!isRestoringSettings) settingsDirty = true; };
 
-        /** Effective template for this block: its own when set, else the global one. */
+        /** Effective template for this block: its own (even blank) when switched on, else the global one. */
         const effectiveTemplate = () => normalizeRelPathTemplate(
-            (templateToggle.input.checked ? templateInput.value.trim() : '') || getRelPathTemplateValue()
+            templateToggle.input.checked ? templateInput.value.trim() : getRelPathTemplateValue()
         );
 
         function syncBlock() {
@@ -7264,7 +7243,7 @@ document.addEventListener("DOMContentLoaded", async function () {
             const state = {
                 main_cat: entry.main_cat,
                 root_path: rootToggle.input.checked ? rootInput.value.trim() : '',
-                rel_path_template: templateToggle.input.checked ? templateInput.value.trim() : '',
+                rel_path_template: templateToggle.input.checked ? templateInput.value.trim() : null,
                 link_mode: linkToggle.input.checked ? linkSelect.value : ''
             };
             valueInput.value = JSON.stringify(state);
@@ -7284,7 +7263,7 @@ document.addEventListener("DOMContentLoaded", async function () {
             rootSpan.textContent = `${effectiveRoot}/`;
             const relSpan = document.createElement('span');
             relSpan.className = 'category-override-preview-rel';
-            relSpan.textContent = relPathForDisplay(rendered);
+            relSpan.textContent = relPathForDisplay(rendered, effectiveTemplate());
             previewEl.append(rootSpan, relSpan);
         }
 
@@ -7307,9 +7286,9 @@ document.addEventListener("DOMContentLoaded", async function () {
             markDirty();
         });
 
-        // Seed the pill editor from the global template when the block has none yet,
-        // so [+] and drag have something to act on.
-        if (!templateInput.value) templateInput.value = normalizeRelPathTemplate(getRelPathTemplateValue());
+        // Seed the pill editor from the global template while the switch is off, so turning it
+        // on starts from that. A template switched on and left blank stays blank (no subfolder).
+        if (entry.rel_path_template == null) templateInput.value = normalizeRelPathTemplate(getRelPathTemplateValue());
         syncBlock();
         return block;
     }
@@ -7538,7 +7517,7 @@ document.addEventListener("DOMContentLoaded", async function () {
 
     function updateConfirmPathPreview() {
         if (previewSpan && confirmInput) {
-            previewSpan.textContent = relPathForDisplay(confirmInput.value || '');
+            previewSpan.textContent = relPathForDisplay(confirmInput.value || '', confirmTemplateInput?.value ?? null);
         }
         if (confirmDestinationRoot) {
             const root = String(confirmDestinationSelect?.value || '').trim();
@@ -7562,7 +7541,6 @@ document.addEventListener("DOMContentLoaded", async function () {
         // would render nothing.
         confirmTemplateEditor = createTemplateTokenEditor({
             input: confirmTemplateInput,
-            fallback: () => confirmDefaultTemplate || getRelPathTemplateValue(),
             tokenValues: () => Object.fromEntries(
                 REL_PATH_TOKENS.map(spec => [spec.token, confirmTokenValues[spec.key] || ''])
             ),
@@ -7575,9 +7553,7 @@ document.addEventListener("DOMContentLoaded", async function () {
         confirmTemplateInput.addEventListener('input', applyConfirmTemplate);
 
         confirmResetTemplateBtn?.addEventListener('click', () => {
-            confirmTemplateInput.value = normalizeRelPathTemplate(
-                confirmDefaultTemplate || getRelPathTemplateValue()
-            );
+            confirmTemplateInput.value = normalizeRelPathTemplate(confirmDefaultTemplate);
             applyConfirmTemplate();
         });
     }
@@ -8691,9 +8667,9 @@ document.addEventListener("DOMContentLoaded", async function () {
                 category: cleanCategory,
                 year: downloadData.year
             };
-            // Category override template beats the global default.
+            // A category override's template (when switched on, even blank) beats the global one.
             confirmDefaultTemplate = normalizeRelPathTemplate(
-                categoryOverride?.rel_path_template || getRelPathTemplateValue()
+                categoryOverride?.rel_path_template ?? getRelPathTemplateValue()
             );
             if (confirmTemplateInput) {
                 confirmTemplateInput.value = confirmDefaultTemplate;
@@ -9072,7 +9048,11 @@ document.addEventListener("DOMContentLoaded", async function () {
         triggerHaptic('download');
         const autoOrganizeEnabled = document.getElementById('AUTO_ORGANIZE_ON_ADD')?.checked;
         if (autoOrganizeEnabled && confirmInput) {
-            pendingDownloadData.custom_relative_path = confirmInput.value;
+            // A blank template with nothing typed means no subfolder; a blank path alone would
+            // mean "use the configured template" to the server.
+            const blankTemplate = confirmTemplateInput && !confirmTemplateInput.value.trim();
+            pendingDownloadData.custom_relative_path =
+                (!confirmInput.value.trim() && blankTemplate) ? NO_SUBFOLDER_TEMPLATE : confirmInput.value;
             pendingDownloadData.custom_destination_path = confirmDestinationSelect?.value || '';
         } else {
             delete pendingDownloadData.custom_relative_path;

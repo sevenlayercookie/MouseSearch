@@ -569,7 +569,8 @@ def normalize_category_overrides(value):
     every option inside a block is independently optional:
 
       root_path                      blank -> inherit the global organized path
-      rel_path_template              blank -> inherit the global template
+      rel_path_template              None -> inherit the global template (switch off);
+                                     blank -> no subfolder
       link_mode                      "" -> inherit AUTO_ORGANIZE_USE_COPY,
                                      otherwise "hardlink" or "copy". Useful when one
                                      library lives on a different filesystem, where
@@ -591,7 +592,9 @@ def normalize_category_overrides(value):
         entries.append({
             "main_cat": main_cat,
             "root_path": str(item.get("root_path") or "").strip(),
-            "rel_path_template": str(item.get("rel_path_template") or "").strip(),
+            # None (the switch is off) inherits the global template; "" means no subfolder.
+            "rel_path_template": None if item.get("rel_path_template") is None
+                                 else str(item.get("rel_path_template")).strip(),
             "link_mode": link_mode,
         })
 
@@ -630,7 +633,7 @@ def migrate_type_specific_paths_to_overrides(config):
             new_entry = {
                 "main_cat": main_cat,
                 "root_path": path,
-                "rel_path_template": "",
+                "rel_path_template": None,
                 "link_mode": "",
             }
             overrides.append(new_entry)
@@ -1190,6 +1193,8 @@ FALLBACK_CONFIG = {
     ],
     "TYPE_SPECIFIC_TORRENT_CATEGORIES": [],
     "CATEGORY_OVERRIDES": [],
+    # 2: a blank path template means no subfolder (before, it meant {Author}/{Title}).
+    "PATH_TEMPLATE_VERSION": 2,
     "LOCAL_TORRENT_DOWNLOAD_PATH": "/downloads/torrents",
     "REMOTE_TORRENT_DOWNLOAD_PATH": "",
     "REL_PATH_TEMPLATE": DEFAULT_RELATIVE_PATH_TEMPLATE,
@@ -2014,7 +2019,35 @@ def update_env_value(key: str, value: str):
 
     ENV_FILE.write_text("\n".join(new_lines) + "\n")
 
+def migrate_blank_path_templates(raw: dict) -> bool:
+    """Keep setups whose blank path template meant {Author}/{Title} working, now that blank means
+    no subfolder. Runs once per config.json (PATH_TEMPLATE_VERSION); True when ``raw`` changed."""
+    if raw.get("PATH_TEMPLATE_VERSION") == FALLBACK_CONFIG["PATH_TEMPLATE_VERSION"]:
+        return False
+    # A missing key falls back to DEFAULT_RELATIVE_PATH_TEMPLATE from .env, which may be blank too.
+    if not str(raw.get("REL_PATH_TEMPLATE", DEFAULT_RELATIVE_PATH_TEMPLATE) or "").strip():
+        raw["REL_PATH_TEMPLATE"] = "{Author}/{Title}"
+    # Overrides stored "" both with the template switch off and on-but-empty; both used the global
+    # template, which is what the switch being off means now.
+    for item in raw.get("CATEGORY_OVERRIDES") or []:
+        if isinstance(item, dict) and not str(item.get("rel_path_template") or "").strip():
+            item["rel_path_template"] = None
+    raw["PATH_TEMPLATE_VERSION"] = FALLBACK_CONFIG["PATH_TEMPLATE_VERSION"]
+    return True
+
+
 def initialize_config():
+    if CONFIG_FILE.exists():
+        try:
+            raw = json.loads(CONFIG_FILE.read_text())
+        except (OSError, json.JSONDecodeError):
+            raw = None
+        before = raw.get("REL_PATH_TEMPLATE") if isinstance(raw, dict) else None
+        if isinstance(raw, dict) and migrate_blank_path_templates(raw):
+            CONFIG_FILE.write_text(json.dumps(raw, indent=4))
+            if raw.get("REL_PATH_TEMPLATE") != before:
+                print(f"Updated {CONFIG_FILE}: a blank path template now means no subfolder, so the "
+                      f"blank default template was set to {{Author}}/{{Title}} to keep it as it was.")
     if not CONFIG_FILE.exists():
         initial_config = load_config()
         save_config(initial_config)
@@ -5015,13 +5048,15 @@ _REL_PATH_TOKEN_NAME_RE = re.compile(
 )
 
 
+# A per-download path of "." means no subfolder; it's how the Confirm Download dialog sends a
+# blank template, since a blank per-download path means "use the configured template".
 NO_SUBFOLDER_TEMPLATE = "."
 
 
 def build_relative_path_from_template(template, values):
     """
     Render a relative path template ("{Author}/{Genre}/{Title}") from token values.
-    The template "." (NO_SUBFOLDER_TEMPLATE) renders as "." and means no subfolder.
+    A blank template means no subfolder; callers handle that before rendering.
 
     Values are expected to be pre-sanitized. A brace group may wrap literal text
     around a token name ("{ - Series}", "{ (Year)}"); the whole group renders only
@@ -7686,7 +7721,10 @@ async def api_settings():
         })
 
     payload = await request.get_json(silent=True) or {}
-    template_value = payload.get("DEFAULT_RELATIVE_PATH_TEMPLATE") or payload.get("REL_PATH_TEMPLATE")
+    # Blank is a real choice (no subfolder), so only a missing value is an error.
+    template_value = payload.get("DEFAULT_RELATIVE_PATH_TEMPLATE")
+    if template_value is None:
+        template_value = payload.get("REL_PATH_TEMPLATE")
     if template_value is None:
         return jsonify({"status": "error", "message": "Missing DEFAULT_RELATIVE_PATH_TEMPLATE"}), 400
 
@@ -8252,19 +8290,28 @@ async def _perform_organization(hash_val: str, *, require_stable_source: bool = 
         dest_path = organized_path / rel_path
     else:
         # No per-download path was chosen (the confirm modal only builds one when
-        # AUTO_ORGANIZE_ON_ADD is on), so render the configured template here.
-        template = str((override or {}).get('rel_path_template') or "").strip()
-        if not template:
-            template = str(app.config.get("REL_PATH_TEMPLATE") or FALLBACK_CONFIG["REL_PATH_TEMPLATE"])
-        rel_path = build_relative_path_from_template(
-            template, relative_path_tokens_from_metadata(torrent_meta)
-        )
-        if not rel_path:
-            rel_path = str(Path(sanitize_filename(torrent_meta.get('author') or '')) / sanitize_filename(torrent_meta.get('title') or ''))
+        # AUTO_ORGANIZE_ON_ADD is on), so render the configured template here. An
+        # override whose template switch is off (None) uses the global template.
+        template = (override or {}).get('rel_path_template')
+        if template is None:
+            template = app.config.get("REL_PATH_TEMPLATE")
+        if template is None:
+            template = FALLBACK_CONFIG["REL_PATH_TEMPLATE"]
+        template = str(template).strip()
+        if template in ("", NO_SUBFOLDER_TEMPLATE):
+            rel_path = ""  # a blank template: straight into the destination folder
+        else:
+            rel_path = build_relative_path_from_template(
+                template, relative_path_tokens_from_metadata(torrent_meta)
+            )
+            # A template whose tokens are all empty for this book still gets a folder.
+            if not rel_path:
+                rel_path = str(Path(sanitize_filename(torrent_meta.get('author') or '')) / sanitize_filename(torrent_meta.get('title') or ''))
         dest_path = organized_path / rel_path
     # --- CHANGED LOGIC END ---
 
-    # "." puts the files straight into the destination folder (e.g. a Calibre auto-add folder).
+    # "." (a blank template chosen for one download) puts the files straight into the
+    # destination folder, e.g. a Calibre auto-add folder.
     rel_parts = [part for part in str(rel_path).replace("\\", "/").split("/") if part not in ("", ".")]
     if ".." in rel_parts:
         app.logger.error(f"[ORGANIZE] Refusing a path that leaves the destination folder: {rel_path}")
