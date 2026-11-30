@@ -1,5 +1,6 @@
 """A blank path template: files go straight into the destination folder. Also: paths that would
-leave it, and the one-time update for setups where blank meant {Author}/{Title}."""
+leave it, the one-time update for setups where blank meant {Author}/{Title}, and two books whose
+files share a name."""
 import json
 import tempfile
 import unittest
@@ -111,6 +112,68 @@ class OneTimeUpdateTests(unittest.TestCase):
 
     def test_settings_saves_keep_the_marker(self):
         self.assertIn("PATH_TEMPLATE_VERSION", module.FALLBACK_CONFIG)
+
+
+class SharedFolderClashTests(unittest.IsolatedAsyncioTestCase):
+    async def organize_folder(self, hash_val, folder, library, db, *, title, use_copy=False):
+        client = AsyncMock()
+        client.get_torrent_info.return_value = {"name": folder.name, "save_path": str(folder.parent), "progress": 1}
+        with patch.object(module, "DATABASE_FILE", db), patch.object(module, "torrent_client", client), \
+             patch.object(module, "resolve_local_content_path", return_value=folder), \
+             patch.object(module, "broadcast_toast", AsyncMock()) as toast, \
+             patch.dict(module.app.config, ORGANIZED_PATH=str(library), AUTO_ORGANIZE_USE_COPY=use_copy,
+                        AUTO_ORGANIZE_SAVE_COVER=False, REL_PATH_TEMPLATE="",
+                        DESTINATION_PATHS=[], CATEGORY_OVERRIDES=[]):
+            module.save_database({**module.load_database(), hash_val: {"status": "pending", "title": title,
+                                                                         "author": "Someone", "main_cat": "13"}})
+            result = await module._perform_organization(hash_val)
+            return result, module.load_database()[hash_val]["status"], toast
+
+    def make_book(self, root, name, files):
+        folder = Path(root) / name
+        folder.mkdir()
+        for file_name, data in files.items():
+            (folder / file_name).write_bytes(data)
+        return folder
+
+    async def test_a_second_book_with_the_same_file_names_is_not_mixed_in(self):
+        with tempfile.TemporaryDirectory() as root:
+            library, db = Path(root) / "library", str(Path(root) / "db.json")
+            first = self.make_book(root, "Book One", {"01.mp3": b"one-1", "02.mp3": b"one-2"})
+            second = self.make_book(root, "Book Two", {"01.mp3": b"two-1", "03.mp3": b"two-3"})
+            (ok, _), status, _ = await self.organize_folder("a" * 40, first, library, db, title="Book One")
+            self.assertTrue(ok)
+            self.assertEqual(status, "organized")
+
+            with self.assertLogs(module.app.logger, "WARNING"):
+                (ok, message), status, toast = await self.organize_folder("b" * 40, second, library, db, title="Book Two")
+            self.assertFalse(ok)
+            self.assertIn("01.mp3", message)
+            self.assertEqual(status, "pending")
+            self.assertIn("same name", toast.await_args.args[0])
+            # Nothing of Book Two was linked, and Book One's file is untouched.
+            self.assertEqual((library / "01.mp3").read_bytes(), b"one-1")
+            self.assertFalse((library / "03.mp3").exists())
+
+    async def test_organizing_the_same_book_again_is_not_a_clash(self):
+        for use_copy in (False, True):
+            with self.subTest(use_copy=use_copy), tempfile.TemporaryDirectory() as root:
+                library, db = Path(root) / "library", str(Path(root) / "db.json")
+                book = self.make_book(root, "Book One", {"01.mp3": b"one-1"})
+                (ok, _), _, _ = await self.organize_folder("a" * 40, book, library, db, title="Book One", use_copy=use_copy)
+                self.assertTrue(ok)
+                (ok, message), status, _ = await self.organize_folder("a" * 40, book, library, db, title="Book One",
+                                                                      use_copy=use_copy)
+                self.assertTrue(ok, message)
+                self.assertEqual(status, "organized")
+
+    def test_same_contents_count_as_the_same_file(self):
+        with tempfile.TemporaryDirectory() as root:
+            a, b, c = Path(root) / "a", Path(root) / "b", Path(root) / "c"
+            a.write_bytes(b"same"); b.write_bytes(b"same"); c.write_bytes(b"diff")
+            self.assertTrue(module.same_file_contents(a, b))
+            self.assertFalse(module.same_file_contents(a, c))
+            self.assertFalse(module.same_file_contents(a, Path(root)))  # a folder in the way
 
 
 if __name__ == "__main__":

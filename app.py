@@ -12,6 +12,7 @@ import hashlib
 import collections
 import math
 import shutil
+import filecmp
 import uuid
 import sqlite3
 import ipaddress
@@ -8128,6 +8129,32 @@ async def wait_for_stable_source_tree(
 
         await asyncio.sleep(poll_interval_seconds)
 
+# --- Two books, one file name ---
+
+def same_file_contents(source: Path, dest: Path) -> bool:
+    """True when ``dest`` is ``source`` (a hard link) or an identical copy of it."""
+    try:
+        if not dest.is_file():
+            return False
+        if os.path.samefile(source, dest):
+            return True
+        if source.stat().st_size != dest.stat().st_size:
+            return False
+        return filecmp.cmp(source, dest, shallow=False)
+    except OSError:
+        return False
+
+
+def find_destination_clashes(snapshot, source_base: Path, dest_path: Path) -> list[str]:
+    """Files of this book whose destination already holds something else, e.g. another book's
+    01.mp3 when books share a folder. An earlier organize of this same book is not a clash."""
+    return [
+        rel for rel, _ in snapshot or ()
+        if (dest_path / Path(rel)).exists()
+        and not same_file_contents(source_base / Path(rel), dest_path / Path(rel))
+    ]
+
+
 # --- Covers saved next to organized books ---
 
 COVER_IMAGE_EXTENSIONS = ("jpg", "jpeg", "png", "webp", "gif")
@@ -8368,6 +8395,22 @@ async def _perform_organization(hash_val: str, *, require_stable_source: bool = 
     files_linked, files_exist = 0, 0
     failed_files = []
     source_base_path = content_path.parent if content_path.is_file() else content_path
+
+    # Never mix books: if a file name is already taken by something else (another book in a
+    # shared folder), link nothing and leave this book pending instead of half-organizing it.
+    clashes = await asyncio.to_thread(find_destination_clashes, stable_snapshot, source_base_path, dest_path)
+    if clashes:
+        title = torrent_meta.get('title', 'Unknown')
+        shown = ", ".join(clashes[:3]) + (f" and {len(clashes) - 3} more" if len(clashes) > 3 else "")
+        app.logger.warning(f"[ORGANIZE] '{title}': {len(clashes)} file name(s) already used in {dest_path} by "
+                           f"other files: {shown}. Nothing was linked or overwritten.")
+        await broadcast_toast(
+            f"Auto-organization of '{title}' stopped: {len(clashes)} of its files have the same name as "
+            f"files already in {dest_path} ({shown}). Nothing was overwritten; give books their own "
+            f"folders in the path template.",
+            "warning",
+        )
+        return False, f"File names already used in {dest_path}: {shown}"
 
     for rel_path_str, _ in stable_snapshot:
         source_file = source_base_path / Path(rel_path_str)
