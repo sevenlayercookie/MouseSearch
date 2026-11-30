@@ -228,6 +228,11 @@ MouseSearch supports modular torrent clients. Currently supported: **qBittorrent
 | `QB_FORCE_START` | No | qBittorrent only. Set to `true` to force-start each torrent immediately after MouseSearch adds it. Defaults to `false`. |
 | `RTORRENT_DIGEST_AUTH` | No | rTorrent only. Set to `true` to use HTTP Digest authentication instead of Basic auth. Required by some seedbox providers. Defaults to `false`. |
 
+Client versions differ in a few ways that matter here:
+
+- **Transmission** answers only host names on its `rpc-host-whitelist` (Transmission 2.94 enforces this even for a Docker container name). If MouseSearch reports "421 Misdirected Request", add the host name from `TORRENT_CLIENT_URL` to `rpc-host-whitelist` in Transmission's `settings.json`, or use Transmission's IP address. Transmission before 4.0 has no labels, so it offers no categories.
+- **Deluge** needs its Label plugin for categories.
+
 #### rTorrent / ruTorrent endpoints
 
 MouseSearch talks to rTorrent over **XML-RPC**, so `TORRENT_CLIENT_URL` must point at an XML-RPC endpoint. Pointing it at the ruTorrent WebUI itself (e.g. `https://seedbox.example.com/rutorrent/`) will not work — that URL serves HTML, and MouseSearch will fail to parse the response.

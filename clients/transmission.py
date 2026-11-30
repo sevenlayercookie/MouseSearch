@@ -347,6 +347,12 @@ class TransmissionClient(TorrentClient):
                 mode,
                 str(e),
             )
+            if status_code == 421:
+                # Transmission's DNS-rebinding protection: it only answers host names it was told about.
+                host = urlsplit(self.base_url).hostname or "this host name"
+                raise Exception(f"Transmission refused the host name '{host}' (421 Misdirected Request). Add it to "
+                                "rpc-host-whitelist in Transmission's settings.json (or turn off "
+                                "rpc-host-whitelist-enabled), or use Transmission's IP address in the URL.")
             raise Exception(f"HTTP error communicating with Transmission: {e}")
         except RequestError as e:
             logger.error(

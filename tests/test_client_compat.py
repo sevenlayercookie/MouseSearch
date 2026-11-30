@@ -132,5 +132,25 @@ class DelugeVersionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await client.get_tracker_messages([mam]), {mam: "skipping tracker announce (unreachable)"})
 
 
+class TransmissionHostNameTests(unittest.IsolatedAsyncioTestCase):
+    async def test_a_refused_host_name_says_how_to_fix_it(self):
+        # Transmission 2.94 (and later, unless told otherwise) only answers host names on its whitelist.
+        import httpx
+        from clients.transmission import TransmissionClient
+        client = TransmissionClient({"TORRENT_CLIENT_URL": "http://transmission:9091"})
+        request = httpx.Request("POST", "http://transmission:9091/transmission/rpc")
+        refused = httpx.Response(421, request=request)
+
+        class Http:
+            def __init__(self, *a, **k): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *a): pass
+            async def post(self, *a, **k): return refused
+
+        with patch("clients.transmission.httpx.AsyncClient", Http), self.assertLogs("clients.transmission", "ERROR"):
+            status = await client.get_status()
+        self.assertIn("rpc-host-whitelist", status["message"])
+        self.assertIn("'transmission'", status["message"])
+
 if __name__ == "__main__":
     unittest.main()
