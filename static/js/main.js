@@ -6823,6 +6823,7 @@ document.addEventListener("DOMContentLoaded", async function () {
                 const fields = getSelectedResultFields();
                 window.resultDisplayFields = fields;
                 applyResultDisplayFields(fields, resultsContainer || document);
+                queueDownloadSlots(resultsContainer);
                 saveResultDisplayFields(fields).catch(() => {
                     showToast('Failed to save result display settings.', 'danger');
                 });
@@ -8138,6 +8139,7 @@ document.addEventListener("DOMContentLoaded", async function () {
                 initializeSnatchedTorrents();
                 applyHideDownloadedResultsFilter();
                 startHardcoverEnrichmentLoading(resultsContainer);
+                watchDownloadSlots(resultsContainer);
             })
             .catch(error => {
                 if (searchRequestId !== latestSearchRequestId) return;
@@ -8154,6 +8156,86 @@ document.addEventListener("DOMContentLoaded", async function () {
                 searchButton.innerHTML = SEARCH_BUTTON_DEFAULT_HTML;
             });
     }
+
+    // ============================================================
+    //  Narrow screens: keep each card's Download button in its shorter column
+    // ============================================================
+    // The button starts under the cover (right for square covers). When a tall cover makes that
+    // column the longer one, it moves under the details instead, and back again if that changes.
+    const NARROW_RESULTS_QUERY = window.matchMedia('(max-width: 991.98px)');
+    const DOWNLOAD_SLOT_MIN_GAIN = 4;  // px; ignore moves that barely change the card
+    const pendingDownloadSlotCards = new Set();
+    let downloadSlotFrame = 0;
+    let downloadSlotObserver = null;
+
+    function queueDownloadSlot(card) {
+        if (!card || !NARROW_RESULTS_QUERY.matches) return;
+        pendingDownloadSlotCards.add(card);
+        if (!downloadSlotFrame) downloadSlotFrame = requestAnimationFrame(placeDownloadSlots);
+    }
+
+    function queueDownloadSlots(scope) {
+        scope?.querySelectorAll('.result-item').forEach(queueDownloadSlot);
+    }
+
+    function placeDownloadSlots() {
+        downloadSlotFrame = 0;
+        const cards = [...pendingDownloadSlotCards].filter(card => card.isConnected);
+        pendingDownloadSlotCards.clear();
+        if (!NARROW_RESULTS_QUERY.matches) return;
+        const work = cards.map(card => ({
+            slot: card.querySelector('.result-download-slot'),
+            cover: card.querySelector('[data-download-column="cover"]'),
+            details: card.querySelector('[data-download-column="details"]'),
+            anchor: card.querySelector('[data-download-anchor="details"]'),
+        })).filter(w => w.slot && w.cover && w.details && w.anchor);
+        if (!work.length) return;
+
+        // Columns stretch to the row's height, so let them shrink to their contents to measure
+        // (all at once, so the page lays out once rather than once per card).
+        work.forEach(w => { w.cover.style.alignSelf = 'flex-start'; w.details.style.alignSelf = 'flex-start'; });
+        const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+        const coverGap = 0.5 * rem + (window.innerWidth < 768 ? rem : 0);  // mt-2, plus mb-3 below 768px
+        const detailsGap = rem;  // mt-3
+        work.forEach(w => {
+            w.inCover = w.cover.contains(w.slot);
+            w.slotHeight = w.slot.getBoundingClientRect().height;
+            w.coverBase = w.cover.getBoundingClientRect().height - (w.inCover ? w.slotHeight + coverGap : 0);
+            w.detailsBase = w.details.getBoundingClientRect().height - (w.inCover ? 0 : w.slotHeight + detailsGap);
+        });
+        work.forEach(w => { w.cover.style.alignSelf = ''; w.details.style.alignSelf = ''; });
+
+        work.forEach(w => {
+            const heightInCover = Math.max(w.coverBase + w.slotHeight + coverGap, w.detailsBase);
+            const heightInDetails = Math.max(w.coverBase, w.detailsBase + w.slotHeight + detailsGap);
+            if (w.inCover && heightInDetails < heightInCover - DOWNLOAD_SLOT_MIN_GAIN) {
+                w.slot.classList.remove('mt-2', 'mb-3', 'mb-md-0');
+                w.slot.classList.add('mt-3');
+                w.anchor.appendChild(w.slot);
+            } else if (!w.inCover && heightInCover < heightInDetails - DOWNLOAD_SLOT_MIN_GAIN) {
+                w.slot.classList.remove('mt-3');
+                w.slot.classList.add('mt-2', 'mb-3', 'mb-md-0');
+                w.cover.appendChild(w.slot);
+            }
+        });
+    }
+
+    /** Re-check a card whenever something that sets its column heights changes size. */
+    function watchDownloadSlots(scope) {
+        if (!scope || typeof ResizeObserver === 'undefined') return;
+        downloadSlotObserver?.disconnect();
+        downloadSlotObserver = new ResizeObserver(entries => {
+            entries.forEach(entry => queueDownloadSlot(entry.target.closest('.result-item')));
+        });
+        scope.querySelectorAll('.result-item').forEach(card => {
+            if (!card.querySelector('.result-download-slot')) return;
+            downloadSlotObserver.observe(card);
+            card.querySelectorAll('.results-thumb, [data-hardcover-container]').forEach(el => downloadSlotObserver.observe(el));
+        });
+        queueDownloadSlots(scope);
+    }
+
+    NARROW_RESULTS_QUERY.addEventListener?.('change', () => queueDownloadSlots(resultsContainer));
 
     // Pages of results: each page is a new search for the same query.
     resultsContainer?.addEventListener('click', (event) => {
