@@ -8054,7 +8054,8 @@ document.addEventListener("DOMContentLoaded", async function () {
         const {
             preScrollToResults = false,
             showResultsHeaderLoading = false,
-            skipPostSearchScroll = false
+            skipPostSearchScroll = false,
+            page = 1
         } = options;
         const searchRequestId = ++latestSearchRequestId;
         latestSearchQuery = queryString;
@@ -8078,6 +8079,10 @@ document.addEventListener("DOMContentLoaded", async function () {
         stopHardcoverEnrichmentPolling();
         const searchParams = new URLSearchParams(queryString || '');
         searchParams.set('sort_mode', currentResultsSort);
+        // Every new search starts on page 1; the pager asks for the others.
+        searchParams.delete('page');
+        if (page > 1) searchParams.set('page', String(page));
+        if (window.resultsPerPage) searchParams.set('per_page', String(window.resultsPerPage));
         const searchUrl = `${APP_BASE}/mam/search?${searchParams.toString()}`;
         const searchMamSort = mamSortFor(currentResultsSort);
 
@@ -8149,6 +8154,39 @@ document.addEventListener("DOMContentLoaded", async function () {
                 searchButton.innerHTML = SEARCH_BUTTON_DEFAULT_HTML;
             });
     }
+
+    // Pages of results: each page is a new search for the same query.
+    resultsContainer?.addEventListener('click', (event) => {
+        const button = event.target.closest('.results-page-btn');
+        if (!button || button.disabled) return;
+        const page = parseInt(button.dataset.page, 10);
+        const query = lastPerformedQuery ?? latestSearchQuery;
+        if (!page || page < 1 || query === null || query === undefined) return;
+        performSearch(query, false, { page, showResultsHeaderLoading: true });
+    });
+
+    const resultsPerPageSelect = document.getElementById('results-per-page');
+    resultsPerPageSelect?.addEventListener('change', () => {
+        const perPage = parseInt(resultsPerPageSelect.value, 10);
+        if (!perPage) return;
+        window.resultsPerPage = perPage;
+        const query = lastPerformedQuery ?? latestSearchQuery;
+        if (query !== null && query !== undefined) {
+            performSearch(query, false, { showResultsHeaderLoading: true, skipPostSearchScroll: true });
+        }
+        fetch(`${APP_BASE}/update_results_per_page`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ per_page: perPage })
+        })
+            .then(response => response.json().then(data => ({ response, data })))
+            .then(({ response, data }) => {
+                if (!response.ok || data.status !== 'success') {
+                    throw new Error(data.message || 'Failed to save results per page.');
+                }
+            })
+            .catch(() => showToast('Failed to save results per page.', 'danger'));
+    });
 
     function restoreFormFromURL(params) {
         const queryInput = document.getElementById('query');

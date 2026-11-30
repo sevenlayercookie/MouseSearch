@@ -531,6 +531,12 @@
             </button>
             <div class="dropdown-menu dropdown-menu-end p-3 shadow-sm" style="white-space: nowrap;"
               aria-labelledby="results-display-toggle">
+              <label class="dropdown-header px-0 d-block" for="results-per-page">Results per page</label>
+              <select class="form-select form-select-sm mb-2" id="results-per-page">
+                {% for choice in RESULTS_PER_PAGE_CHOICES %}
+                <option value="{{ choice }}" {% if choice == MAX_SEARCH_RESULTS | int %}selected{% endif %}>{{ choice }}</option>
+                {% endfor %}
+              </select>
               <h6 class="dropdown-header px-0">Show in results</h6>
               <div class="form-check">
                 <input class="form-check-input result-display-option" type="checkbox" value="series"
@@ -625,6 +631,7 @@
   <script>
     window.resultDisplayFields = {{ RESULTS_DISPLAY_FIELDS | tojson }};
     window.resultsSortMode = {{ RESULTS_SORT_MODE | tojson }};
+    window.resultsPerPage = {{ MAX_SEARCH_RESULTS | int | tojson }};
     window.mamSortedResultModes = {{ MAM_SORTED_RESULT_MODES | tojson }};
   </script>
   <script src="{{ url_for('static', filename='js/main.js', v=STATIC_ASSET_VERSION) }}"></script>

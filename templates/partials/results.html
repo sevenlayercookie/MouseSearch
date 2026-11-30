@@ -40,6 +40,41 @@
 {% endif %}
 {% endmacro %}
 
+{# Pages of results: MAM returns one page per search, so each page is a new search. #}
+{% macro render_pager(pager, position) %}
+{% if pager and pager.total_pages > 1 %}
+<nav class="results-pager d-flex flex-wrap justify-content-center align-items-center gap-2 {{ 'mt-3' if position == 'bottom' else 'mb-2' }}"
+    aria-label="Result pages ({{ position }})">
+    <ul class="pagination pagination-sm mb-0 flex-wrap justify-content-center">
+        <li class="page-item{% if not pager.has_previous %} disabled{% endif %}">
+            <button type="button" class="page-link results-page-btn" data-page="{{ pager.page - 1 }}"
+                aria-label="Previous page" {% if not pager.has_previous %}disabled{% endif %}>&laquo;</button>
+        </li>
+        {% for number in pager.pages %}
+        {% if number is none %}
+        <li class="page-item disabled"><span class="page-link">&hellip;</span></li>
+        {% elif number == pager.page %}
+        <li class="page-item active" aria-current="page"><span class="page-link">{{ number }}</span></li>
+        {% else %}
+        <li class="page-item"><button type="button" class="page-link results-page-btn" data-page="{{ number }}">{{ number }}</button></li>
+        {% endif %}
+        {% endfor %}
+        <li class="page-item{% if not pager.has_next %} disabled{% endif %}">
+            <button type="button" class="page-link results-page-btn" data-page="{{ pager.page + 1 }}"
+                aria-label="Next page" {% if not pager.has_next %}disabled{% endif %}>&raquo;</button>
+        </li>
+    </ul>
+</nav>
+{% endif %}
+{% endmacro %}
+
+{% if pager and pager.first %}
+<div class="results-range small text-body-secondary text-center mb-2" data-results-found="{{ pager.found or '' }}">
+    Showing {{ "{:,}".format(pager.first) }}–{{ "{:,}".format(pager.last) }}{% if pager.found %} of {{ "{:,}".format(pager.found) }}{% endif %}
+</div>
+{% endif %}
+{{ render_pager(pager, 'top') }}
+
 {% for result in results %}
 <div class="card result-card rounded-3 my-3 result-item" data-torrent-id="{{ result.id }}"
     data-search-id="{{ search_id | default('', true) }}"
@@ -281,6 +316,7 @@
     </div>
 </div>
 {% endfor %}
+{{ render_pager(pager, 'bottom') }}
 
 <script>
     (function () {

@@ -130,6 +130,7 @@ ENDPOINT_CAPABILITIES: dict[str, str] = {
     # Saved per user for non-administrators, never for guests (see app.py).
     "update_result_display_fields": CAP_BROWSE,
     "update_results_sort_mode": CAP_BROWSE,
+    "update_results_per_page": CAP_BROWSE,
     "update_default_search_filters": CAP_BROWSE,
     # The account's own profile.
     "accounts.change_password": CAP_ACCOUNT,

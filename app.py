@@ -5109,7 +5109,53 @@ SECRET_CONFIG_KEYS = (
 # Display choices each signed-in person keeps for themselves. The values in
 # app.config are the shared default for anyone who hasn't chosen (new users,
 # guests, and everyone while sign-in is off).
-USER_PREF_KEYS = ("RESULTS_DISPLAY_FIELDS", "RESULTS_SORT_MODE", "SEARCH_FILTER_DEFAULTS", "HAPTICS_ENABLED")
+USER_PREF_KEYS = ("RESULTS_DISPLAY_FIELDS", "RESULTS_SORT_MODE", "SEARCH_FILTER_DEFAULTS", "HAPTICS_ENABLED",
+                  "MAX_SEARCH_RESULTS")
+# Results per page offered in the Customize menu; MAX_SEARCH_RESULTS is the default.
+RESULTS_PER_PAGE_CHOICES = (25, 50, 100, 200)
+RESULTS_PER_PAGE_MAX = 1000
+RESULTS_MAX_PAGE = 10000
+
+
+def results_per_page(value) -> int:
+    """A sane page size, falling back to the configured MAX_SEARCH_RESULTS."""
+    try:
+        size = int(value)
+    except (TypeError, ValueError):
+        size = 0
+    if 1 <= size <= RESULTS_PER_PAGE_MAX:
+        return size
+    try:
+        configured = int(app.config.get("MAX_SEARCH_RESULTS") or 0)
+    except (TypeError, ValueError):
+        configured = 0
+    return configured if 1 <= configured <= RESULTS_PER_PAGE_MAX else FALLBACK_CONFIG["MAX_SEARCH_RESULTS"]
+
+
+def results_page_number(value) -> int:
+    try:
+        return min(max(int(value), 1), RESULTS_MAX_PAGE)
+    except (TypeError, ValueError):
+        return 1
+
+
+def results_pager(page: int, per_page: int, found: int | None, shown: int) -> dict:
+    """What the results pager shows: which results these are, and the pages around this one."""
+    first = (page - 1) * per_page + 1 if shown else 0
+    total_pages = max(1, math.ceil(found / per_page)) if found else page + (1 if shown >= per_page else 0)
+    total_pages = min(total_pages, RESULTS_MAX_PAGE)
+    window = sorted({1, total_pages, *range(max(1, page - 2), min(total_pages, page + 2) + 1)})
+    pages, previous = [], 0
+    for number in window:
+        if number - previous > 1:
+            pages.append(None)  # a gap, shown as an ellipsis
+        pages.append(number)
+        previous = number
+    return {
+        "page": page, "per_page": per_page, "found": found, "first": first,
+        "last": first + shown - 1 if shown else 0, "total_pages": total_pages, "pages": pages,
+        "has_previous": page > 1, "has_next": page < total_pages,
+    }
 # SSE events about the shared MAM account's balance; only administrators get them.
 ADMIN_ONLY_SSE_EVENTS = {"mam-stats", "vip_purchase", "upload_purchase"}
 # The only events guests (visitors who aren't signed in) receive.
@@ -7063,15 +7109,19 @@ async def mam_search():
             lang_ids = [str(language_dict.get(lang_value, 1))]
 
     results_sort_mode = request.args.get("sort_mode") or display_pref("RESULTS_SORT_MODE")
+    per_page = results_per_page(request.args.get("per_page") or display_pref("MAX_SEARCH_RESULTS"))
+    page = results_page_number(request.args.get("page"))
     params = {
         "tor[sortType]": mam_sort_type_for_results_sort_mode(results_sort_mode),
-        "perpage": app.config.get("MAX_SEARCH_RESULTS", FALLBACK_CONFIG["MAX_SEARCH_RESULTS"]),
+        "perpage": per_page,
         "thumbnail": "true",
         "dlLink": "true",
         "tor[browse_lang][]": lang_ids,
         "tor[searchType]": request.args.get("searchType", "all"),
         "isbn": "true", "description": "true", "mediaInfo": "true"
     }
+    if page > 1:
+        params["startNumber"] = (page - 1) * per_page
     srch_in_fields = {
         "title": title_on, "author": author_on, "narrator": narrator_on,
         "series": series_on, "description": description_on,
@@ -7151,6 +7201,17 @@ async def mam_search():
         response.raise_for_status()
         json_data = response.json()
         results = json_data.get("data", [])
+        # MAM's count of every match. "total" can be just this page's count, so it only
+        # counts when it's bigger than the page; without either, the pager guesses.
+        found = None
+        for key in ("found", "total"):
+            try:
+                count = int(json_data.get(key) or 0)
+            except (TypeError, ValueError):
+                continue
+            if count > (0 if key == "found" else len(results)):
+                found = count
+                break
 
         # --- STEP 1: Rank Results FIRST ---
         # We must rank BEFORE cleaning because rank_results expects raw JSON strings
@@ -7279,6 +7340,7 @@ async def mam_search():
             results=display_results,
             search_id=search_id,
             search_query=query,
+            pager=results_pager(page, per_page, found, len(ranked)),
             HARDCOVER_ENRICHMENT_ACTIVE=hardcover_enrichment_is_active(),
             CLIENT_STATUS="CONNECTED" if client_connected else "NOT CONNECTED",
             categories=categories,
@@ -7354,6 +7416,7 @@ async def index():
         LANGUAGE_MAP=language_dict,
         DEFAULT_LANGUAGE_ID=language_dict.get("English", 1),
         MAM_SORTED_RESULT_MODES=sorted(MAM_SORT_TYPES_BY_RESULTS_SORT_MODE),
+        RESULTS_PER_PAGE_CHOICES=sorted({*RESULTS_PER_PAGE_CHOICES, results_per_page(display_pref("MAX_SEARCH_RESULTS"))}),
         **template_config()
     )
     
@@ -7874,6 +7937,24 @@ async def update_results_sort_mode():
     save_config(config_to_update)
     app.config["RESULTS_SORT_MODE"] = requested_sort_mode
     return jsonify({"status": "success", "sort_mode": requested_sort_mode})
+
+
+@app.route("/update_results_per_page", methods=["POST"])
+async def update_results_per_page():
+    payload = await request.get_json(silent=True) or {}
+    try:
+        per_page = int(payload.get("per_page"))
+    except (TypeError, ValueError):
+        per_page = 0
+    if not 1 <= per_page <= RESULTS_PER_PAGE_MAX:
+        return jsonify({"status": "error", "message": "Invalid number of results per page."}), 400
+    if save_display_pref("MAX_SEARCH_RESULTS", per_page):
+        return jsonify({"status": "success", "per_page": per_page})
+    config_to_update = app.config.copy()
+    config_to_update["MAX_SEARCH_RESULTS"] = per_page
+    save_config(config_to_update)
+    app.config["MAX_SEARCH_RESULTS"] = per_page
+    return jsonify({"status": "success", "per_page": per_page})
 
 
 @app.route("/update_default_search_filters", methods=["POST"])
