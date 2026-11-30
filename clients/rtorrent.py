@@ -1,5 +1,7 @@
 import asyncio
 import logging
+import posixpath
+import re
 import xml.etree.ElementTree as ET
 from urllib.parse import urlsplit, urlunsplit
 
@@ -365,16 +367,148 @@ class RTorrentClient(TorrentClient):
         except:
             return {"torrents": {}}
 
-    async def remove_torrent(self, hash_val: str, delete_files: bool = False) -> dict:
-        if delete_files:
-            # rTorrent's d.erase leaves the files; MouseSearch won't guess at deleting them itself.
-            return {"error": "rTorrent can't delete the files for MouseSearch. Remove the torrent only, "
-                             "then delete its files yourself."}
+    async def get_tracker_messages(self, hashes: list[str]) -> dict[str, str] | None:
+        """What MAM's tracker last said for these torrents, from rTorrent's d.message ("Tracker: [...]")."""
+        wanted = {self._normalize_hash(h) for h in hashes or [] if self._normalize_hash(h)}
+        if not wanted:
+            return {}
         try:
-            await self._request("d.erase", [str(hash_val).upper()])
+            rows = await self._request("d.multicall2", ["", "main", "d.hash=", "d.message="])
+        except Exception:
+            return None
+        messages = {}
+        for row in rows or []:
+            hash_val = self._normalize_hash(row[0] if len(row) > 0 else "")
+            message = self._tracker_message(row[1] if len(row) > 1 else "")
+            if hash_val in wanted and message:
+                messages[hash_val] = message
+        result = {}
+        for hash_val, message in messages.items():
+            try:
+                trackers = await self._request("t.multicall", [hash_val.upper(), "", "t.url="])
+            except Exception:
+                continue
+            urls = [str(t[0] if isinstance(t, list) and t else t or "").lower() for t in trackers or []]
+            if any("myanonamouse" in url for url in urls):
+                result[hash_val] = message
+        return result
+
+    @staticmethod
+    def _tracker_message(raw) -> str:
+        """The tracker's own words from a d.message, or "" when it isn't about the tracker.
+
+        rTorrent writes e.g. 'Tracker: [v6 : Could not connect to server  |  v4 : Failure reason
+        "Unregistered torrent"]'; older versions leave out the v4/v6 parts.
+        """
+        text = str(raw or "").strip()
+        if not text.startswith("Tracker:"):
+            return ""
+        text = text[len("Tracker:"):].strip()
+        if text.startswith("[") and text.endswith("]"):
+            text = text[1:-1]
+        parts = []
+        for part in text.split("|"):
+            part = re.sub(r"^\s*v[46]\s*:\s*", "", part).strip()
+            reason = re.match(r'^Failure reason\s*"(.*)"$', part)
+            if reason:
+                part = reason.group(1).strip()
+            if part and part not in parts:
+                parts.append(part)
+        # The tracker refusing the torrent matters more than one address family not connecting.
+        refusals = [p for p in parts if "could not connect" not in p.lower()]
+        return "; ".join(refusals or parts)
+
+    # Paths per rm/rmdir command, so a torrent with many files stays under the argument limit.
+    _DELETE_CHUNK = 100
+
+    async def remove_torrent(self, hash_val: str, delete_files: bool = False) -> dict:
+        hash_upper = str(hash_val).upper()
+        if delete_files:
+            # rTorrent's d.erase never deletes data, so rTorrent runs rm on its own machine, on
+            # its own paths. Only the files the torrent lists are deleted, then the folders they
+            # leave empty: never a whole folder.
+            try:
+                plan = await self._deletion_plan(hash_upper)
+            except Exception as exc:
+                if "info-hash not found" in str(exc):
+                    return {"error": "rTorrent doesn't have this torrent anymore."}
+                return {"error": f"rTorrent couldn't say where its files are ({self._fault_text(exc)})."}
+            if isinstance(plan, str):
+                return {"error": plan}
+            files, folders = plan
+            try:
+                await self._request("execute.throw", ["", "true"])
+            except Exception as exc:
+                return {"error": "rTorrent isn't allowed to run commands, so it can't delete the files. "
+                                 f"Nothing was removed. ({self._fault_text(exc)})"}
+            try:
+                await self._request("d.stop", [hash_upper])
+                await self._request("d.close", [hash_upper])
+                for start in range(0, len(files), self._DELETE_CHUNK):
+                    await self._request("execute.throw", ["", "rm", "-f", "--", *files[start:start + self._DELETE_CHUNK]])
+            except Exception as exc:
+                return {"error": "rTorrent couldn't delete all the files (it may not have permission). "
+                                 f"The torrent is stopped but still in rTorrent. ({self._fault_text(exc)})"}
+            for start in range(0, len(folders), self._DELETE_CHUNK):
+                try:
+                    # rmdir only removes empty folders; one that still holds something stays.
+                    await self._request("execute.nothrow", ["", "rmdir", "--", *folders[start:start + self._DELETE_CHUNK]])
+                except Exception:
+                    pass
+        try:
+            await self._request("d.erase", [hash_upper])
             return {"ok": True}
         except Exception as exc:
-            return {"error": f"rTorrent couldn't remove it: {exc}"}
+            if "info-hash not found" in str(exc):
+                return {"error": "rTorrent doesn't have this torrent anymore."}
+            return {"error": f"rTorrent couldn't remove it ({self._fault_text(exc)})."}
+
+    @staticmethod
+    def _fault_text(exc) -> str:
+        """rTorrent's own words from an XML-RPC fault, without the wrapping and raw XML."""
+        text = str(exc)
+        if "XML-RPC Fault: " in text:
+            text = text.split("XML-RPC Fault: ", 1)[1].split(" | Raw:", 1)[0]
+        return text.strip().rstrip(".") or "no details"
+
+    async def _deletion_plan(self, hash_upper: str):
+        """The torrent's files and then its folders, deepest first, as rTorrent sees them.
+
+        Returns ``(files, folders)``, or a message saying why they can't be deleted safely.
+        """
+        directory = str(await self._request("d.directory", [hash_upper]) or "").strip()
+        is_multi_file = self._is_truthy(await self._request("d.is_multi_file", [hash_upper]))
+        rows = await self._request("f.multicall", [hash_upper, "", "f.path="]) or []
+        try:
+            default_dir = str(await self._request("directory.default") or "").strip()
+        except Exception:
+            default_dir = ""
+        if not directory.startswith("/"):
+            return "rTorrent didn't give a full path for its files, so they weren't deleted."
+        directory = posixpath.normpath(directory)
+        if directory == "/":
+            return "rTorrent says the files are in /, so they weren't deleted."
+        files = []
+        folders = set()
+        for row in rows:
+            relative = str((row[0] if isinstance(row, list) and row else row) or "")
+            parts = relative.split("/")
+            if not relative or relative.startswith("/") or any(part in ("", ".", "..") for part in parts):
+                return f"rTorrent listed an odd file path ({relative!r}), so nothing was deleted."
+            files.append(posixpath.join(directory, relative))
+            if is_multi_file:
+                for depth in range(1, len(parts)):
+                    folders.add(posixpath.join(directory, *parts[:depth]))
+        if not files:
+            return "rTorrent didn't list any files for it, so nothing was deleted."
+        if is_multi_file:
+            # A multi-file torrent's directory is its own folder; still never the download folder itself.
+            folders.add(directory)
+        keep = {"/"}
+        if default_dir.startswith("/"):
+            keep.add(posixpath.normpath(default_dir))
+        ordered = sorted((f for f in folders if f not in keep), key=lambda f: (-f.count("/"), f))
+        return files, ordered
 
     async def get_torrents_with_metadata(self):
         """

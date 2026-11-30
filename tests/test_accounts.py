@@ -1495,10 +1495,96 @@ class TrackerMessageTests(AppAuthTestCase):
         de._request.assert_awaited_once_with("core.remove_torrent", ["a" * 40, True])
         rt = RTorrentClient.__new__(RTorrentClient)
         rt._request = AsyncMock(return_value=0)
-        self.assertIn("error", await rt.remove_torrent("a" * 40, delete_files=True))
-        rt._request.assert_not_awaited()  # never half-done
         self.assertEqual(await rt.remove_torrent("a" * 40), {"ok": True})
         rt._request.assert_awaited_once_with("d.erase", ["A" * 40])
+
+    def rtorrent(self, answers):
+        """An rTorrent client whose XML-RPC calls answer from ``answers`` (method -> value or exception)."""
+        from clients.rtorrent import RTorrentClient
+        rt = RTorrentClient.__new__(RTorrentClient)
+        calls = []
+
+        async def request(method, params=None):
+            calls.append((method, list(params or [])))
+            answer = answers.get(method, 0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer(params) if callable(answer) else answer
+        rt._request = request
+        return rt, calls
+
+    async def test_rtorrent_deletes_only_the_torrents_own_files(self):
+        h = "A" * 40
+        rt, calls = self.rtorrent({
+            "d.directory": "/downloads/complete/Alice", "d.is_multi_file": 1, "directory.default": "/downloads/",
+            "f.multicall": [["Chapter 1.txt"], ["extras/deep/Notes.txt"], ["extras/Cover.jpg"]],
+        })
+        self.assertEqual(await rt.remove_torrent(h.lower(), delete_files=True), {"ok": True})
+        methods = [c[0] for c in calls]
+        # Checks rTorrent may run commands before touching anything, stops it, deletes, then erases.
+        self.assertLess(methods.index("execute.throw"), methods.index("d.stop"))
+        self.assertEqual(calls[methods.index("execute.throw")][1], ["", "true"])
+        rm = [c[1] for c in calls if c[0] == "execute.throw" and c[1][1] == "rm"]
+        self.assertEqual(rm, [["", "rm", "-f", "--", "/downloads/complete/Alice/Chapter 1.txt",
+                               "/downloads/complete/Alice/extras/deep/Notes.txt", "/downloads/complete/Alice/extras/Cover.jpg"]])
+        rmdir = [c[1] for c in calls if c[0] == "execute.nothrow"]
+        self.assertEqual(rmdir, [["", "rmdir", "--", "/downloads/complete/Alice/extras/deep",
+                                  "/downloads/complete/Alice/extras", "/downloads/complete/Alice"]])
+        self.assertEqual(methods[-1], "d.erase")
+
+    async def test_rtorrent_single_file_never_touches_its_folder(self):
+        rt, calls = self.rtorrent({"d.directory": "/downloads/complete", "d.is_multi_file": 0,
+                                   "directory.default": "/downloads/complete/", "f.multicall": [["Moby Dick.txt"]]})
+        self.assertEqual(await rt.remove_torrent("b" * 40, delete_files=True), {"ok": True})
+        self.assertIn(("execute.throw", ["", "rm", "-f", "--", "/downloads/complete/Moby Dick.txt"]), calls)
+        self.assertNotIn("execute.nothrow", [c[0] for c in calls])
+
+    async def test_rtorrent_multi_file_in_the_download_folder_keeps_the_folder(self):
+        rt, calls = self.rtorrent({"d.directory": "/downloads", "d.is_multi_file": 1,
+                                   "directory.default": "/downloads/", "f.multicall": [["a/x.txt"]]})
+        await rt.remove_torrent("b" * 40, delete_files=True)
+        self.assertEqual([c[1] for c in calls if c[0] == "execute.nothrow"], [["", "rmdir", "--", "/downloads/a"]])
+
+    async def test_rtorrent_refuses_odd_paths_and_does_nothing(self):
+        for directory, files in (("/downloads/x", [["../../etc/passwd"]]), ("/downloads/x", [["/etc/passwd"]]),
+                                 ("relative", [["a.txt"]]), ("/", [["a.txt"]]), ("/downloads/x", [])):
+            rt, calls = self.rtorrent({"d.directory": directory, "d.is_multi_file": 1, "f.multicall": files})
+            self.assertIn("error", await rt.remove_torrent("c" * 40, delete_files=True), directory)
+            self.assertFalse({"execute.throw", "d.stop", "d.erase"} & {c[0] for c in calls}, (directory, files))
+
+    async def test_rtorrent_that_cant_run_commands_removes_nothing(self):
+        rt, calls = self.rtorrent({"d.directory": "/downloads/x", "d.is_multi_file": 1, "f.multicall": [["a.txt"]],
+                                   "execute.throw": Exception("XML-RPC Fault: Command \"execute.throw\" does not exist. | Raw: <x>")})
+        result = await rt.remove_torrent("c" * 40, delete_files=True)
+        self.assertIn("isn't allowed to run commands", result["error"])
+        self.assertNotIn("Raw:", result["error"])
+        self.assertFalse({"d.stop", "d.erase"} & {c[0] for c in calls})
+
+    async def test_rtorrent_keeps_the_torrent_when_a_file_wont_delete(self):
+        def execute(params):
+            if params[1] == "rm":
+                raise Exception("XML-RPC Fault: Bad return code. | Raw: <x>")
+            return 0
+        rt, calls = self.rtorrent({"d.directory": "/downloads/x", "d.is_multi_file": 1, "f.multicall": [["a.txt"]],
+                                   "execute.throw": execute})
+        result = await rt.remove_torrent("c" * 40, delete_files=True)
+        self.assertIn("still in rTorrent", result["error"])
+        self.assertNotIn("d.erase", [c[0] for c in calls])
+
+    async def test_rtorrent_reports_mam_tracker_messages(self):
+        mam, other, quiet = "a" * 40, "b" * 40, "c" * 40
+        rt, _ = self.rtorrent({
+            "d.multicall2": [[mam.upper(), 'Tracker: [v6 : Could not connect to server  |  v4 : Failure reason "Unregistered torrent"]'],
+                             [other.upper(), 'Tracker: [Failure reason "torrent not registered"]'],
+                             [quiet.upper(), ""], ["D" * 40, "Storage error: [disk full]"]],
+            "t.multicall": lambda params: [["https://t.myanonamouse.net/tracker.php/x/announce.php"]]
+            if params[0] == mam.upper() else [["http://other.example/announce"]],
+        })
+        self.assertEqual(await rt.get_tracker_messages([mam, other, quiet, "d" * 40]), {mam: "Unregistered torrent"})
+        self.assertTrue(seeding.is_unregistered("Unregistered torrent"))
+        self.assertEqual(rt._tracker_message('Tracker: [Failure reason "torrent not registered with this tracker"]'),
+                         "torrent not registered with this tracker")
+        self.assertEqual(rt._tracker_message("Tracker: [Could not connect to server]"), "Could not connect to server")
 
 
 class MamDownloadBudgetTests(unittest.TestCase):
