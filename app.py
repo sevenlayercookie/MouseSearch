@@ -4350,7 +4350,9 @@ async def client_categories():
     except:
         await torrent_client.login()
         categories = await torrent_client.get_categories()
-    return jsonify(categories) if categories else (jsonify({'error': 'Failed'}), 500)
+    # No categories (a fresh client, or Transmission before 4.0, which has no labels) is an empty
+    # list, not an error: the category menus would otherwise list the error as a category.
+    return jsonify(categories or {})
 
 async def add_torrent_to_client(
     incoming_data: dict,

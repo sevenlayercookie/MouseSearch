@@ -46,5 +46,17 @@ class OrganizeKeepsConcurrentDownloadsTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(sorted(p.name for p in Path(directory).iterdir()), ["db.json"])
 
 
+class CategoryRouteTests(unittest.IsolatedAsyncioTestCase):
+    async def test_no_categories_is_an_empty_list_not_an_error(self):
+        # Menus fill from every key, so {"error": "Failed"} showed up as a category named "undefined".
+        client = AsyncMock()
+        client.get_categories.return_value = {}
+        with patch.object(module, "torrent_client", client):
+            async with module.app.test_request_context("/client/categories"):
+                response = await module.client_categories()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(await response.get_json(), {})
+
+
 if __name__ == "__main__":
     unittest.main()
