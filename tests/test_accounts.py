@@ -1434,6 +1434,10 @@ class TrackerMessageTests(AppAuthTestCase):
         from clients.deluge import DelugeClient
         self.assertEqual(DelugeClient._tracker_error("Error: unregistered torrent"), "unregistered torrent")
         self.assertEqual(DelugeClient._tracker_error("Announce OK"), "")
+        # Deluge 1.3 names the tracker first.
+        self.assertEqual(DelugeClient._tracker_error("myanonamouse.net: Error: torrent not registered with this tracker"),
+                         "torrent not registered with this tracker")
+        self.assertEqual(DelugeClient._tracker_error("myanonamouse.net: Announce OK"), "")
         from clients.transmission import TransmissionClient
         client = TransmissionClient.__new__(TransmissionClient)
         self.assertTrue(client._uses_mam_tracker({"trackerStats": [{"announce": "https://t.myanonamouse.net/tracker.php/x/announce"}]}))
@@ -1497,6 +1501,21 @@ class TrackerMessageTests(AppAuthTestCase):
         rt._request = AsyncMock(return_value=0)
         self.assertEqual(await rt.remove_torrent("a" * 40), {"ok": True})
         rt._request.assert_awaited_once_with("d.erase", ["A" * 40])
+
+    async def test_deluge_13_has_daemon_info_instead_of_get_version(self):
+        from clients.deluge import DelugeClient
+        de = DelugeClient.__new__(DelugeClient)
+        calls = []
+
+        async def request(method, params=None):
+            calls.append(method)
+            if method == "daemon.get_version":
+                raise Exception("Deluge API Error: Unknown method")
+            return "1.3.15"
+        de._request = request
+        self.assertEqual(await de.get_api_version(), "1.3.15")
+        self.assertEqual(await de.get_api_version(), "1.3.15")
+        self.assertEqual(calls, ["daemon.get_version", "daemon.info", "daemon.info"])  # asks the old way once
 
     def rtorrent(self, answers):
         """An rTorrent client whose XML-RPC calls answer from ``answers`` (method -> value or exception)."""

@@ -1,4 +1,5 @@
 import logging
+import re
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
@@ -239,7 +240,7 @@ class DelugeClient(TorrentClient):
                         "display_name": self.display_name # <--- ADDED
                     }
 
-            version = await self._request("daemon.get_version")
+            version = await self._daemon_version()
             self._clear_last_error()
             
             return {
@@ -375,10 +376,14 @@ class DelugeClient(TorrentClient):
 
     @staticmethod
     def _tracker_error(status) -> str:
-        """Deluge's tracker status reads like "Announce OK" or "Error: unregistered torrent"."""
+        """Deluge's tracker status reads like "Announce OK" or "Error: unregistered torrent".
+
+        Deluge 1.3 puts the tracker's host first: "myanonamouse.net: Error: unregistered torrent".
+        """
         status = str(status or "").strip()
-        if status.lower().startswith("error"):
-            return status.split(":", 1)[1].strip() if ":" in status else status
+        match = re.match(r"^(?:[^\s:]+:\s*)?error\b\s*:?\s*(.*)$", status, re.IGNORECASE)
+        if match:
+            return match.group(1).strip() or status
         return ""
 
     def _map_state(self, deluge_state: str) -> str:
@@ -402,9 +407,24 @@ class DelugeClient(TorrentClient):
 
     async def get_api_version(self) -> str:
         try:
-            return await self._request("daemon.get_version")
+            return await self._daemon_version()
         except:
             return "Unknown"
+
+    async def _daemon_version(self):
+        """Deluge 2 answers daemon.get_version; Deluge 1.3 only has daemon.info. Remembers which works."""
+        method = getattr(self, "_version_method", None)
+        if method:
+            return await self._request(method)
+        try:
+            version = await self._request("daemon.get_version")
+            self._version_method = "daemon.get_version"
+        except Exception as exc:
+            if "unknown method" not in str(exc).lower():
+                raise
+            version = await self._request("daemon.info")
+            self._version_method = "daemon.info"
+        return version
 
     async def get_torrents_with_metadata(self) -> list:
         try:
