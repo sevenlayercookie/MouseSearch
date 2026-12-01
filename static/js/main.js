@@ -4739,8 +4739,26 @@ document.addEventListener("DOMContentLoaded", async function () {
         }
     });
 
+    // Settings > General > Appearance: Light / Dark / Auto, applied straight away (and saved to
+    // a signed-in person's profile by accounts.js, as from their account window).
+    const themeChoiceButtons = document.querySelectorAll('[data-theme-choice]');
+    const showThemeChoice = () => {
+        const current = window.MouseSearchTheme?.get() || 'auto';
+        themeChoiceButtons.forEach(button => {
+            const chosen = button.dataset.themeChoice === current;
+            button.classList.toggle('active', chosen);
+            button.setAttribute('aria-pressed', String(chosen));
+        });
+    };
+    themeChoiceButtons.forEach(button => button.addEventListener('click', () => {
+        window.MouseSearchTheme?.set(button.dataset.themeChoice);
+        showThemeChoice();
+    }));
+    showThemeChoice();
+
     if (settingsOffcanvasEl) {
         settingsOffcanvasEl.addEventListener('show.bs.offcanvas', () => {
+            showThemeChoice();
             captureSettingsSnapshot();
         });
         settingsOffcanvasEl.addEventListener('hide.bs.offcanvas', () => {

@@ -2218,7 +2218,7 @@
             }
         });
 
-        // Theme: the same choice as the floating theme button, saved to the profile.
+        // Theme: the same choice as Settings > General > Appearance, saved to the profile.
         const syncThemeRadios = (theme) => {
             const radio = $(`profile-theme-${theme}`);
             if (radio) radio.checked = true;

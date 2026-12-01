@@ -62,6 +62,22 @@
 
         <div class="tab-pane fade show active" id="general-pane" role="tabpanel" aria-labelledby="general-tab"
           tabindex="0">
+          {# Buttons, not radios: they apply at once and aren't saved with the settings form. #}
+          <div id="appearance">
+            <h6 class="text-uppercase section-title mb-3">Appearance</h6>
+            <div class="card card-body border-secondary-subtle mb-4">
+              <div class="small text-body-secondary mb-2" id="settings-theme-label">Theme</div>
+              <div class="btn-group w-100" role="group" aria-labelledby="settings-theme-label">
+                <button type="button" class="btn btn-outline-secondary" data-theme-choice="light" aria-pressed="false">
+                  <i class="bi bi-sun me-1"></i>Light</button>
+                <button type="button" class="btn btn-outline-secondary" data-theme-choice="dark" aria-pressed="false">
+                  <i class="bi bi-moon-stars me-1"></i>Dark</button>
+                <button type="button" class="btn btn-outline-secondary" data-theme-choice="auto" aria-pressed="false">
+                  <i class="bi bi-circle-half me-1"></i>Auto</button>
+              </div>
+            </div>
+          </div>
+
           <div id="torrent-client">
             <h6 class="text-uppercase section-title mb-3">Torrent Client</h6>
             <div class="card card-body border-secondary-subtle mb-3">
