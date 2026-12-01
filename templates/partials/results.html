@@ -106,21 +106,15 @@
                 {% endif %}
 {% endmacro %}
 
-{# Below 992px the button goes in whichever column is usually shorter with square covers, the same
-   column on every card: under the cover, except beside the details from 576px when Hardcover is
-   off (no Hardcover box, so the details column is the short one there). Measured in a browser. #}
-{% if hardcover_active %}
-{% set narrow_cover_classes, narrow_details_classes = 'd-lg-none', '' %}
-{% else %}
-{% set narrow_cover_classes, narrow_details_classes = 'd-sm-none', 'd-none d-sm-block d-lg-none' %}
-{% endif %}
-{% macro download_slot(result, visibility, spacing) %}
-<div class="result-download-slot {{ visibility }} {{ spacing }}" {% if CLIENT_STATUS !='CONNECTED' %}title="Torrent client is not connected."{% endif %}>
+{# Below 992px the button sits at the bottom of the details column, with the download status
+   just above it. #}
+{% macro download_slot(result) %}
+<div class="result-download-slot d-lg-none mt-auto pt-2" {% if CLIENT_STATUS !='CONNECTED' %}title="Torrent client is not connected."{% endif %}>
+    <div class="response-message-result small"></div>
+    <div class="torrent-status-container small"></div>
     <div class="d-grid">
         {{ download_button(result, 'py-2') }}
     </div>
-    <div class="response-message-result mt-1 small"></div>
-    <div class="torrent-status-container small text-center"></div>
 </div>
 {% endmacro %}
 
@@ -141,16 +135,25 @@
 
     <div class="row g-0">
 
-        <div class="col-6 col-md-6 col-lg-4 pt-3 px-3 {{ 'pb-3' if result.has_download else 'pb-0 pb-md-3' }} d-flex flex-column justify-content-center" data-download-column="cover">
-            <div>
+        <div class="col-6 col-md-6 col-lg-4 p-3 d-flex flex-column justify-content-center gap-2">
+            <div class="result-cover-frame">
                 <img class="img-fluid results-thumb rounded" src="{{ url_for('proxy_thumbnail', url=result.thumbnail) }}"
                     alt="Thumbnail" loading="lazy"
                     style="width: 100%; height: auto; max-height:400px; object-fit: contain;"
-                    onerror="handleResultThumbnailError(this);">
+                    onload="fitResultCover(this);" onerror="handleResultThumbnailError(this);">
             </div>
-            {% if result.has_download %}
-            {{ download_slot(result, narrow_cover_classes, 'mt-2') }}
-            {% endif %}
+
+            {# Below 992px the file facts and badges sit under the cover; from 992px they are in #footer. #}
+            <div class="result-facts d-lg-none mt-auto">
+                <div class="result-facts__line">
+                    <span class="result-meta{% if 'file_size' not in enabled_fields %} d-none{% endif %}" data-result-field="file_size">{{ result.size.replace('iB', 'B') }}</span>
+                    <span class="result-meta{% if 'file_type' not in enabled_fields %} d-none{% endif %}" data-result-field="file_type">{{ result.filetype or result.filetypes or "Unknown" }}</span>
+                    <span class="result-meta{% if 'language' not in enabled_fields %} d-none{% endif %}" data-result-field="language">{{ result.language_name or "Unknown" }}</span>
+                    <span class="result-facts__count result-meta{% if 'snatches' not in enabled_fields %} d-none{% endif %}" data-result-field="snatches" title="Snatches"><i class="bi bi-download"></i>{{ result.times_completed or 0 }}</span>
+                    <span class="result-facts__count result-facts__seeders result-meta{% if 'seeders' not in enabled_fields %} d-none{% endif %}" data-result-field="seeders" title="Seeders"><i class="bi bi-arrow-up"></i>{{ result.seeders }}</span>
+                </div>
+                <div class="badge-container result-pills">{{ render_badges(result) }}</div>
+            </div>
         </div>
 
         <div class="col-6 col-md-6 col-lg-5 p-3 d-flex flex-column justify-content-center">
@@ -198,7 +201,7 @@
                 <div class="hardcover-match hardcover-match--pending d-flex flex-column gap-1 text-decoration-none pe-none">
                     <div class="d-flex align-items-center gap-1 text-body-secondary" style="font-size: 0.7rem;">
                         <img src="{{ url_for('static', filename='icons/hardcover.png') }}" alt="" style="width: 0.8rem; height: 0.8rem; object-fit: contain;" loading="lazy">
-                        <span class="text-uppercase fw-semibold" style="letter-spacing: 0.05em;">Hardcover</span>
+                        <span class="hardcover-wordmark text-uppercase fw-semibold" style="letter-spacing: 0.05em;">Hardcover</span>
                     </div>
                     <div class="d-flex align-items-center gap-1" style="font-size: 0.8rem;">
                         <span class="spinner-border spinner-border-sm" aria-hidden="true" style="width: 0.6rem; height: 0.6rem; border-width: 0.1em;"></span>
@@ -209,7 +212,7 @@
             {% endif %}
 
             <div id="footer"
-                class="d-flex justify-content-between align-items-center border-top border-secondary-subtle pt-2 text-body-secondary small mt-auto w-100">
+                class="d-none d-lg-flex justify-content-between align-items-center border-top border-secondary-subtle pt-2 text-body-secondary small mt-auto w-100">
 
                 <div class="d-flex flex-column flex-lg-row flex-wrap align-items-start align-items-lg-center">
 
@@ -266,36 +269,12 @@
                         {% endif %}
                     </div>
 
-                    <div id="abbreviated" class="badge-container d-flex d-sm-none flex-column align-items-end gap-1">
-
-                        {% if result.my_snatched == 1 %}
-                        <span class="badge bg-success" style="font-size: 0.6rem;" data-bs-toggle="tooltip"
-                            data-bs-placement="left" title="Downloaded">DL</span>
-                        {% endif %}
-
-                        {% if result.vip == 1 %}
-                        <span class="badge bg-warning text-dark" style="font-size: 0.6rem;">VIP</span>
-                        {% endif %}
-
-                        {% if result.free == 1 %}
-                        <span class="badge bg-info text-dark" style="font-size: 0.6rem;" data-bs-toggle="tooltip"
-                            data-bs-placement="left" title="Public Freeleech">FL</span>
-                        {% elif result.personal_freeleech == 1 %}
-                        <span class="badge bg-info text-dark" style="font-size: 0.6rem;" data-bs-toggle="tooltip"
-                            data-bs-placement="left" title="Personal Freeleech">FL</span>
-                        {% elif result.fl_vip == 1 and IS_VIP_ACTIVE %}
-                        <span class="badge bg-info text-dark" style="font-size: 0.6rem;" data-bs-toggle="tooltip"
-                            data-bs-placement="left" title="VIP Freeleech">FL</span>
-                        {% endif %}
-
-                    </div>
-
                 </div>
 
             </div>
 
-            {% if result.has_download and narrow_details_classes %}
-            {{ download_slot(result, narrow_details_classes, 'mt-3') }}
+            {% if result.has_download %}
+            {{ download_slot(result) }}
             {% endif %}
         </div>
 

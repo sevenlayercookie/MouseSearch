@@ -572,8 +572,8 @@ input:disabled, select:disabled {
 
 @media (max-width: 575.98px) {
     .hardcover-enrichment {
-        /* With mobile-only fields hidden, the populated widget is 104.98px. */
-        min-height: 6.75rem;
+        /* On phones the widget is one line: logo, stars and an icon-only status button. */
+        min-height: 1.75rem;
     }
 }
 
@@ -1800,3 +1800,207 @@ input:disabled, select:disabled {
 
 /* Account health: the unsatisfied list can run to 200 torrents */
 #mam-health .mam-unsat-list { max-height: 24rem; overflow-y: auto; }
+
+/* ---- Result cards below 992px: facts under the cover, button bottom right ---- */
+@media (max-width: 991.98px) {
+    .result-cover-frame {
+        /* fitResultCover sets this so a tall cover is no taller than 400px. */
+        max-width: var(--result-cover-max-width, none);
+        width: 100%;
+        margin-inline: auto;
+    }
+
+    .result-cover-frame .results-thumb {
+        display: block;
+        max-height: none !important;
+    }
+
+    .result-facts {
+        display: flex;
+        flex-direction: column;
+        gap: 0.35rem;
+        font-size: 0.8rem;
+        color: var(--bs-secondary-color);
+    }
+
+    .result-facts__line {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        column-gap: 0.4rem;
+        row-gap: 0.1rem;
+    }
+
+    .result-facts__line > :not(.d-none) ~ :not(.d-none):not(.result-facts__count)::before {
+        content: "\00b7";
+        margin-right: 0.4rem;
+        opacity: 0.6;
+    }
+
+    .result-facts__count {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.1rem;
+        white-space: nowrap;
+    }
+
+    .result-facts__seeders {
+        color: var(--bs-success);
+        font-weight: 600;
+    }
+
+    .result-pills {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.25rem;
+    }
+
+    .result-pills:empty {
+        display: none;
+    }
+
+    .result-pills .badge {
+        font-size: 0.68rem !important;
+        font-weight: 600;
+        padding: 0.25rem 0.5rem;
+        border-radius: 999px;
+    }
+
+    .result-pills .badge.bg-success {
+        background-color: var(--bs-success-bg-subtle) !important;
+        color: var(--bs-success-text-emphasis) !important;
+    }
+
+    .result-pills .badge.bg-warning {
+        background-color: var(--bs-warning-bg-subtle) !important;
+        color: var(--bs-warning-text-emphasis) !important;
+    }
+
+    .result-pills .badge.bg-info {
+        background-color: var(--bs-info-bg-subtle) !important;
+        color: var(--bs-info-text-emphasis) !important;
+    }
+
+    .result-download-slot {
+        display: flex;
+        flex-direction: column;
+        gap: 0.5rem;
+    }
+
+    .result-download-slot > .response-message-result:empty,
+    .result-download-slot > .torrent-status-container:empty {
+        display: none;
+    }
+
+    /* Finished downloads are one line here; a running one keeps a thin bar. */
+    .result-download-slot .torrent-status-wide {
+        display: none !important;
+    }
+
+    .result-download-slot .torrent-status-line {
+        display: flex;
+    }
+
+    .result-download-slot .progress {
+        height: 0.4rem !important;
+    }
+
+    .result-download-slot .progress-bar {
+        font-size: 0;
+    }
+
+    .result-download-slot .torrent-status-percent {
+        display: inline;
+    }
+
+    .result-download-slot .torrent-status-container > .d-flex {
+        flex-wrap: wrap;
+        column-gap: 0.5rem;
+    }
+
+    .result-download-slot .torrent-status-container > .d-flex > span {
+        white-space: nowrap;
+    }
+}
+
+.torrent-status-line {
+    display: none;
+    align-items: center;
+    gap: 0.35rem;
+    font-weight: 600;
+    color: var(--bs-success);
+}
+
+.torrent-status-percent {
+    display: none;
+}
+
+/* ---- Phones: Hardcover is one quiet line instead of a box ---- */
+@media (max-width: 575.98px) {
+    .result-card .hardcover-match {
+        padding: 0;
+        border: 0;
+        background: transparent;
+        box-shadow: none;
+    }
+
+    .result-card .hardcover-match--linked:hover,
+    .result-card .hardcover-match--linked:focus-within {
+        transform: none;
+        box-shadow: none;
+        background: transparent;
+    }
+
+    .result-card .hardcover-match,
+    .result-card .hardcover-match__content {
+        flex-direction: row !important;
+        flex-wrap: wrap;
+        align-items: center;
+        column-gap: 0.4rem !important;
+        row-gap: 0.35rem !important;
+    }
+
+    .result-card .hardcover-wordmark {
+        display: none;
+    }
+
+    .result-card .hardcover-match__content {
+        flex: 0 1 auto;
+        column-gap: 0.3rem !important;
+        font-size: 0.8rem;
+    }
+
+    .result-card .hardcover-status-picker {
+        margin-left: auto;
+    }
+
+    .result-card .hardcover-status-picker--compact .hardcover-status-trigger {
+        width: auto;
+        padding: 0.35rem;
+        border: 1px solid var(--bs-border-color);
+        border-radius: 999px;
+        background: transparent;
+        box-shadow: none;
+        color: var(--bs-secondary-color);
+    }
+
+    .result-card .hardcover-status-trigger__label,
+    .result-card .hardcover-status-trigger__caret {
+        display: none;
+    }
+
+    .result-card .hardcover-status-trigger .hardcover-status-icon {
+        width: 0.9rem;
+        height: 0.9rem;
+    }
+
+    .result-card .hardcover-status-trigger.hardcover-status--want-to-read .hardcover-status-icon { color: #d4a106; }
+    .result-card .hardcover-status-trigger.hardcover-status--currently-reading .hardcover-status-icon { color: #3b82f6; }
+    .result-card .hardcover-status-trigger.hardcover-status--read .hardcover-status-icon { color: #22a559; }
+
+    /* The button is at the card's right edge, so its menu opens leftwards. */
+    .result-card .hardcover-status-menu {
+        left: auto;
+        right: 0;
+    }
+}

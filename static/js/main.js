@@ -502,6 +502,17 @@ function handleResultThumbnailError(imgElement) {
 
 window.handleResultThumbnailError = handleResultThumbnailError;
 
+// Below 992px a cover fills its column, but a tall one would be very tall, so cap its frame's
+// width at whatever makes it 400px high (see .result-cover-frame).
+function fitResultCover(imgElement) {
+    const frame = imgElement?.parentElement;
+    if (!frame || !imgElement.naturalWidth || !imgElement.naturalHeight) return;
+    const width = Math.round(400 * imgElement.naturalWidth / imgElement.naturalHeight);
+    frame.style.setProperty('--result-cover-max-width', `${width}px`);
+}
+
+window.fitResultCover = fitResultCover;
+
 function hardcoverUrl(metadata) {
     const slug = String(metadata?.slug || '').trim();
     if (!slug) return '';
@@ -805,7 +816,7 @@ function renderHardcoverMetadata(enrichment, { torrentId = '' } = {}) {
             <div class="hardcover-match hardcover-match--static d-flex flex-column gap-1 text-decoration-none pe-none">
                 <div class="d-flex align-items-center gap-1 text-body-secondary" style="font-size: 0.7rem;">
                     <img src="${HARDCOVER_LOGO_URL}" alt="" style="width: 0.8rem; height: 0.8rem; object-fit: contain;" loading="lazy">
-                    <span class="text-uppercase fw-semibold" style="letter-spacing: 0.05em;">Hardcover</span>
+                    <span class="hardcover-wordmark text-uppercase fw-semibold" style="letter-spacing: 0.05em;">Hardcover</span>
                 </div>
                 <div style="font-size: 0.8rem;">${displayMessage}</div>
             </div>`;
@@ -828,7 +839,7 @@ function renderHardcoverMetadata(enrichment, { torrentId = '' } = {}) {
             <${tagName} class="hardcover-match__content text-decoration-none ${url ? '' : 'pe-none'}" ${linkAttrs}>
                 <div class="d-flex align-items-center gap-1 text-body-secondary" style="font-size: 0.7rem;">
                     <img src="${HARDCOVER_LOGO_URL}" alt="" style="width: 0.8rem; height: 0.8rem; object-fit: contain;" loading="lazy">
-                    <span class="text-uppercase fw-semibold" style="letter-spacing: 0.05em;">Hardcover</span>
+                    <span class="hardcover-wordmark text-uppercase fw-semibold" style="letter-spacing: 0.05em;">Hardcover</span>
                 </div>
                 ${hasRating ? `<div>${renderStarRating(rating, metadata.ratings_count, { hideCountOnMobile: true })}</div>` : ''}
                 ${publishedText ? `<div class="text-body-secondary hardcover-mobile-hide" style="font-size: 0.8rem;">Published ${escapeHtml(publishedText)}</div>` : ''}
@@ -3320,20 +3331,22 @@ function updateTorrentUI(hash, data, resultItem) {
         }
         htmlContent = `
             <div class="d-flex justify-content-between small mb-1 text-muted">
-                <span>${activityIcon}${stateLabel}</span><span>${etaText}</span>
+                <span>${activityIcon}${stateLabel}<span class="torrent-status-percent"> ${progressPercent}%</span></span><span>${etaText}</span>
             </div>
             <div class="progress" role="progressbar" aria-label="Download progress" aria-valuenow="${progressPercent}" aria-valuemin="0" aria-valuemax="100" style="height: 20px;">
                 <div class="progress-bar ${animatedClass} ${bgClass}" style="width: ${progressPercent}%">${progressPercent}%</div>
             </div>
             ${statusDetail ? `<div class="small text-body-secondary mt-1">${statusDetail}</div>` : ''}`;
     } else if (seedingStates.includes(state) || progressPercent >= 100) {
+        // Below 992px the card shows only the one-line version (see .result-download-slot).
         htmlContent = `
-             <div class="d-flex justify-content-between small mb-1 text-success">
+             <div class="d-flex justify-content-between small mb-1 text-success torrent-status-wide">
                 <span>Complete</span><span><i class="bi bi-check-all"></i></span>
             </div>
-            <div class="progress" role="progressbar" style="height: 20px;">
+            <div class="progress torrent-status-wide" role="progressbar" style="height: 20px;">
                 <div class="progress-bar bg-success" style="width: 100%">Seeding</div>
-            </div>`;
+            </div>
+            <div class="torrent-status-line"><i class="bi bi-check-circle-fill" aria-hidden="true"></i>Seeding</div>`;
     } else if (errorStates.includes(state)) {
         const errorText = trackerError || state;
         htmlContent = `<div class="alert alert-danger py-1 px-2 mb-0 small text-center"><i class="bi bi-exclamation-triangle-fill"></i> Error: ${errorText}</div>`;
