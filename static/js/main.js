@@ -1583,6 +1583,13 @@ function flushPendingHardcoverEnrichmentUpdates() {
     queuedPayloads.forEach(applyHardcoverEnrichmentUpdate);
 }
 
+// JSON with object keys sorted, so the same data always gives the same string.
+function stableJsonString(value) {
+    return JSON.stringify(value, (key, item) => (item && typeof item === 'object' && !Array.isArray(item)
+        ? Object.fromEntries(Object.keys(item).sort().map(name => [name, item[name]]))
+        : item));
+}
+
 function applyHardcoverEnrichmentUpdate(payload) {
     const torrentId = String(payload?.torrent_id || '');
     const searchId = String(payload?.search_id || '');
@@ -1595,6 +1602,14 @@ function applyHardcoverEnrichmentUpdate(payload) {
     const resultItem = document.querySelector(`.result-item[data-torrent-id="${escapedTorrentId}"]`);
     if (!resultItem) return;
     if (searchId && resultItem.dataset.searchId && resultItem.dataset.searchId !== searchId) return;
+
+    // Each poll (every second while loading) returns every result so far. Redrawing a card
+    // that already shows its result reloads the logo and cover, so they blink, and would
+    // undo a reading status set since. The poll's keys come sorted and the live update's
+    // don't, so compare with sorted keys.
+    const signature = stableJsonString(enrichment);
+    if (resultItem.dataset.hardcoverApplied === signature) return;
+    resultItem.dataset.hardcoverApplied = signature;
 
     resultItem.dataset.hardcoverState = enrichment.hardcover ? 'matched' : 'unresolved';
     resultItem.dataset.hardcoverScore = String(enrichment.match_score || 0);
