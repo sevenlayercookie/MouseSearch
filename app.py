@@ -7157,7 +7157,7 @@ async def mam_search():
         "isbn": "true", "description": "true", "mediaInfo": "true"
     }
     if page > 1:
-        params["startNumber"] = (page - 1) * per_page
+        params["tor[startNumber]"] = (page - 1) * per_page  # MAM reads the offset inside tor[]
     srch_in_fields = {
         "title": title_on, "author": author_on, "narrator": narrator_on,
         "series": series_on, "description": description_on,

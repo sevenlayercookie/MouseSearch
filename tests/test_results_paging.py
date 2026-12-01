@@ -64,20 +64,20 @@ class SearchPagingTests(unittest.IsolatedAsyncioTestCase):
     async def test_first_page_asks_mam_from_the_start(self):
         params, html = await self.search({})
         self.assertEqual(params["perpage"], 50)
-        self.assertNotIn("startNumber", params)
+        self.assertNotIn("tor[startNumber]", params)
         self.assertIn("Showing 1–50 of 120", html)
         self.assertIn('data-page="2"', html)
 
     async def test_later_page_asks_mam_from_an_offset(self):
         params, html = await self.search({"page": "3", "per_page": "25"}, rows=25)
         self.assertEqual(params["perpage"], 25)
-        self.assertEqual(params["startNumber"], 50)
+        self.assertEqual(params["tor[startNumber]"], 50)
         self.assertIn("Showing 51–75 of 120", html)
 
     async def test_bad_values_fall_back(self):
         params, _ = await self.search({"page": "abc", "per_page": "-5"})
         self.assertEqual(params["perpage"], 50)
-        self.assertNotIn("startNumber", params)
+        self.assertNotIn("tor[startNumber]", params)
 
 
 class PerPagePreferenceTests(unittest.IsolatedAsyncioTestCase):
