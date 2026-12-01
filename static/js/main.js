@@ -4326,10 +4326,12 @@ document.addEventListener("DOMContentLoaded", async function () {
         if (toggle) {
             event.preventDefault();
             event.stopImmediatePropagation();
-            triggerHaptic('tap');
             let picker = toggle.closest('[data-hardcover-status-picker]');
             if (!picker) return;
+            // Decide before the haptic: on iPhones it clicks a hidden switch, and that click
+            // counts as one outside the menu and closes it.
             const shouldOpen = !picker.classList.contains('is-open');
+            triggerHaptic('tap');
             if (!shouldOpen) {
                 closeHardcoverStatusPickers();
                 return;
@@ -4345,6 +4347,21 @@ document.addEventListener("DOMContentLoaded", async function () {
             }
             closeHardcoverStatusPickers();
         }
+    });
+
+    // While a Hardcover status menu is open, a tap anywhere else only closes it: it doesn't also
+    // press a button, follow a link, focus a field or open a book underneath. These run first
+    // (window, capture phase). Blocking pointerdown and mousedown stops focus; scrolling still works.
+    const swallowTapOutsideHardcoverPicker = (event) => {
+        if (!event.isTrusted) return; // e.g. the hidden switch triggerHaptic clicks on iPhones
+        const openPicker = document.querySelector('[data-hardcover-status-picker].is-open');
+        if (!openPicker || openPicker.contains(event.target)) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (event.type === 'click') closeHardcoverStatusPickers();
+    };
+    ['pointerdown', 'mousedown', 'click'].forEach((type) => {
+        window.addEventListener(type, swallowTapOutsideHardcoverPicker, true);
     });
 
     document.addEventListener('keydown', (event) => {
