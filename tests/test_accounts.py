@@ -642,10 +642,65 @@ class PersonalNotificationTests(AppAuthTestCase):
         self.client_patch = patch.object(notifications.httpx, "AsyncClient",
                                          lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw))
         self.client_patch.start()
+        # No real DNS: every name is public unless a test says otherwise.
+        self.addresses = {}
+        self.resolve_patch = patch.object(notifications, "_resolve",
+                                          AsyncMock(side_effect=lambda host, port: self.addresses.get(host, ["93.184.216.34"])))
+        self.resolve_patch.start()
 
     async def asyncTearDown(self):
+        self.resolve_patch.stop()
         self.client_patch.stop()
         await super().asyncTearDown()
+
+    async def test_members_cant_send_to_this_server_or_the_local_network(self):
+        self.add_user("kid")
+        client = await self.sign_in("kid")
+        for url in ("http://localhost:8080/api/v2/torrents/delete?hashes=all&deleteFiles=true",
+                    "http://127.0.0.1:8080/x", "http://[::1]/x", "http://192.168.1.5/topic", "http://10.0.0.2/x",
+                    "http://169.254.169.254/latest", "http://qbittorrent:8080/x", "http://nas.local/x",
+                    "http://ntfy.home.arpa/x"):
+            with self.subTest(url=url):
+                for path, method in (("/api/account/notifications", client.put),
+                                     ("/api/account/notifications/test", client.post)):
+                    response = await method(path, json={"service": "webhook", "url": url}, headers=SAME_ORIGIN)
+                    self.assertIn(response.status_code, (400, 502))
+                    self.assertIn("Only administrators", (await response.get_json())["message"])
+        self.assertEqual(self.sent, [])
+
+    async def test_a_public_name_that_points_at_the_local_network_is_refused(self):
+        self.add_user("kid")
+        client = await self.sign_in("kid")
+        self.addresses["sneaky.example"] = ["127.0.0.1"]
+        response = await client.post("/api/account/notifications/test", headers=SAME_ORIGIN,
+                                     json={"service": "ntfy", "url": "https://sneaky.example/topic"})
+        self.assertEqual(response.status_code, 502)
+        self.assertIn("Only administrators", (await response.get_json())["message"])
+        # Saved before the name changed: the send is still refused.
+        kid = store.get_user_by_username("kid")
+        store.set_notifications(kid["id"], {"service": "ntfy", "url": "https://sneaky.example/t", "token": "",
+                                            "events": ["downloads"]})
+        self.assertFalse(await notifications.notify_user(kid["id"], "downloads", title="x", message="y"))
+        self.assertEqual(self.sent, [])
+
+    async def test_administrators_may_use_a_local_ntfy(self):
+        admin = await self.sign_in("admin")
+        saved = await admin.put("/api/account/notifications", headers=SAME_ORIGIN, json={
+            "service": "ntfy", "url": "http://192.168.1.5:8080/books", "events": ["new_requests"]})
+        self.assertEqual(saved.status_code, 200)
+        tested = await admin.post("/api/account/notifications/test", headers=SAME_ORIGIN,
+                                  json={"service": "ntfy", "url": "http://192.168.1.5:8080/books"})
+        self.assertEqual(tested.status_code, 200)
+        admin_id = store.get_user_by_username("admin")["id"]
+        self.assertTrue(await notifications.notify_user(admin_id, "new_requests", title="x", message="y"))
+        self.assertEqual(len(self.sent), 2)
+        # Demoted later: their saved local address no longer gets anything.
+        store.create_user("boss", password="boss-password-1", role="admin")
+        store.update_user(admin_id, {"role": "user", "enabled": True})
+        store.set_notifications(admin_id, {"service": "ntfy", "url": "http://192.168.1.5:8080/books", "token": "",
+                                           "events": ["requests"]})
+        self.assertFalse(await notifications.notify_user(admin_id, "requests", title="x", message="y"))
+        self.assertEqual(len(self.sent), 2)
 
     async def test_settings_are_checked_and_the_token_stays_on_the_server(self):
         self.add_user("kid")

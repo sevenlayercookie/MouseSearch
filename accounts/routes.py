@@ -306,11 +306,12 @@ async def test_notifications():
     account = core.current_account()
     data = await _json_body()
     user = store.get_user(account["id"]) or {}
+    is_admin = account.get("role") == ROLE_ADMIN
     try:
-        settings = notifications.normalize(data, user.get("notifications"))
+        settings = notifications.normalize(data, user.get("notifications"), admin=is_admin)
         if not settings:
             return _error("Enter an address first.")
-        await notifications.send(settings, title="MouseSearch", event="test",
+        await notifications.send(settings, title="MouseSearch", event="test", allow_local=is_admin,
                                  message=f"Notifications for {account.get('display_name') or account['username']} work.")
     except notifications.NotificationError as exc:
         return _error(str(exc), 502)

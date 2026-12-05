@@ -3,11 +3,16 @@
 Settings live on the user (``users.notifications``, JSON). Only fixed,
 MouseSearch-written text is sent, and nothing about the reply is shown to
 the user beyond "it worked" or the error, so a URL someone enters can't be
-used to read other services.
+used to read other services. Only administrators may send to this machine or the
+local network: otherwise anyone signed in could make the server post to, say, the
+torrent client's API on localhost.
 """
 from __future__ import annotations
 
+import asyncio
+import ipaddress
 import logging
+import socket
 from urllib.parse import urlparse
 
 import httpx
@@ -33,6 +38,46 @@ class NotificationError(ValueError):
     pass
 
 
+LOCAL_ADDRESS_ERROR = "Only administrators can send notifications to this server or the local network."
+LOCAL_SUFFIXES = (".local", ".lan", ".internal", ".home", ".localdomain", ".home.arpa", ".localhost")
+
+
+def _public_ip(address: str) -> bool:
+    try:
+        return ipaddress.ip_address(address.split("%", 1)[0]).is_global
+    except ValueError:
+        return False
+
+
+def _public_name(url: str) -> bool:
+    """The address names a public host, judged from the name alone (no lookup)."""
+    host = (urlparse(url).hostname or "").lower().rstrip(".")
+    if not host or host == "localhost" or host.endswith(LOCAL_SUFFIXES):
+        return False
+    try:
+        return ipaddress.ip_address(host).is_global
+    except ValueError:
+        return "." in host  # a single word is a local machine's name
+
+
+async def _resolve(host: str, port: int) -> list[str]:
+    infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    return [info[4][0] for info in infos]
+
+
+async def check_public_address(url: str) -> None:
+    """Raise unless ``url`` is a public host and every address its name has is public."""
+    if not _public_name(url):
+        raise NotificationError(LOCAL_ADDRESS_ERROR)
+    parsed = urlparse(url)
+    try:
+        addresses = await _resolve(parsed.hostname, parsed.port or (443 if parsed.scheme == "https" else 80))
+    except OSError as exc:
+        raise NotificationError(f"Couldn't find {parsed.hostname}.") from exc
+    if not addresses or not all(_public_ip(address) for address in addresses):
+        raise NotificationError(LOCAL_ADDRESS_ERROR)
+
+
 def normalize(data: dict, existing: dict | None = None, *, admin: bool = False) -> dict:
     """Validated settings from the profile form. A blank token keeps the saved one."""
     existing = existing or {}
@@ -47,6 +92,8 @@ def normalize(data: dict, existing: dict | None = None, *, admin: bool = False) 
         raise NotificationError("The address must start with http:// or https://.")
     if len(url) > 500:
         raise NotificationError("That address is too long.")
+    if not admin and not _public_name(url):
+        raise NotificationError(LOCAL_ADDRESS_ERROR)
     token = str(data.get("token") or "").strip()[:300]
     if data.get("clear_token"):
         token = ""
@@ -70,9 +117,15 @@ def public(settings: dict | None) -> dict:
     }
 
 
-async def send(settings: dict, *, title: str, message: str, event: str = "", data: dict | None = None) -> None:
-    """Deliver one notification; raises ``NotificationError`` if the service refuses it."""
+async def send(settings: dict, *, title: str, message: str, event: str = "", data: dict | None = None,
+               allow_local: bool = False) -> None:
+    """Deliver one notification; raises ``NotificationError`` if the service refuses it.
+
+    ``allow_local`` is for administrators: anyone else may only reach public hosts.
+    """
     service, url, token = settings.get("service"), settings.get("url"), settings.get("token") or ""
+    if not allow_local:
+        await check_public_address(url)
     try:
         async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=False) as client:
             if service == "ntfy":
@@ -110,7 +163,8 @@ async def notify_user(user_id, event: str, *, title: str, message: str, data: di
     if event in ADMIN_EVENTS and user.get("role") != "admin":
         return False  # chosen while they were an administrator
     try:
-        await send(settings, title=title, message=message, event=event, data=data)
+        await send(settings, title=title, message=message, event=event, data=data,
+                   allow_local=user.get("role") == "admin")
     except Exception as exc:
         log.warning(f"[NOTIFY] Couldn't notify {user.get('username')} ({event}): {exc}")
         return False
