@@ -169,6 +169,8 @@ class AppAuthTestCase(unittest.IsolatedAsyncioTestCase):
             "WATCHES_ENABLED": True,
             "MAM_ID": "secret-mam-cookie",
             "TORRENT_CLIENT_PASSWORD": "secret-client-password",
+            # Whatever this machine's .env or config.json holds.
+            "HARDCOVER_API_TOKEN": "",
         })
         self.config_patch = patch.dict(self.app.config, base)
         self.config_patch.start()
@@ -306,11 +308,16 @@ class AuthorizationTests(AppAuthTestCase):
             ("POST", "/mam/buy_wedge"), ("POST", "/mam/buy_upload"),
             ("POST", "/organize"), ("POST", "/calculate_hash"),
             ("GET", "/system/public_ip"), ("POST", "/api/requests/1/approve"),
-            ("POST", "/hardcover/user-book/status"),
         ]:
             with self.subTest(path=path):
                 response = await client.open(path, method=method, json={}, headers=SAME_ORIGIN)
                 self.assertEqual(response.status_code, 403)
+        # Anyone signed in may set their own Hardcover reading status: they get the route's own answers.
+        response = await client.post("/hardcover/user-book/status", json={}, headers=SAME_ORIGIN)
+        self.assertEqual(response.status_code, 503)  # no Hardcover token set up
+        self.app.config["HARDCOVER_API_TOKEN"] = "shared-admin-token"
+        response = await client.post("/hardcover/user-book/status", json={}, headers=SAME_ORIGIN)
+        self.assertIn("Link your Hardcover account", (await response.get_json())["message"])
 
     async def test_unlisted_endpoints_default_to_administrators_only(self):
         listed = set(core.ENDPOINT_CAPABILITIES)
@@ -1887,7 +1894,7 @@ class PersonalKindleTests(AppAuthTestCase):
         self.assertEqual(send.await_args.kwargs["recipient"], "shared@kindle.com")
 
     async def test_content_limits_apply_to_sending_too(self):
-        self.app.config.update(KINDLE_ENABLED=True)
+        self.app.config.update(KINDLE_ENABLED=True, KINDLE_EMAIL="shared@kindle.com")
         kid = self.add_user("kid")
         store.set_kindle_email(kid["id"], "kid@kindle.com")
         admin = await self.sign_in("admin", self.app.test_client())
