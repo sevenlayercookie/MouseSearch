@@ -8693,11 +8693,29 @@ async def auto_send_to_kindle(hash_val: str, book_info: dict | None = None, *, r
     return success
 
 
+async def mam_id_for_hash(hash_val: str) -> str:
+    """The MAM torrent id of a torrent in the client: from database.json, else its comment."""
+    for hash_key, entry in load_database().items():
+        if normalize_info_hash(hash_key) == hash_val and str(entry.get("mid") or "").strip():
+            return str(entry["mid"]).strip()
+    if torrent_client:
+        try:
+            for torrent in await torrent_client.get_torrents_with_metadata():
+                if normalize_info_hash(torrent.get("hash", "")) == hash_val:
+                    match = re.search(r'MID=(\d+)', torrent.get("comment", "") or "")
+                    return match.group(1) if match else ""
+        except Exception as e:
+            app.logger.warning(f"[KINDLE] Failed to look up the MAM id of {hash_val}: {e}")
+    return ""
+
+
 @app.route('/kindle/send', methods=['POST'])
 async def kindle_send():
     payload = await request.get_json(silent=True) or {}
     hash_val = normalize_info_hash(payload.get("hash") or "")
     mid = str(payload.get("mid") or "").strip()
+    if hash_val:
+        mid = ""  # the hash decides which book this is; a separate id could name another
 
     if not hash_val and mid:
         metadata = load_database()
@@ -8718,7 +8736,19 @@ async def kindle_send():
     if not hash_val:
         return jsonify({"status": "error", "message": "This book was not found in your torrent client."}), 404
 
-    recipient = kindle_recipient_for(accounts.current_account())
+    # Anyone can send any book in the shared client, so check it against an administrator's
+    # content limits for this person, as searching and downloading do.
+    account = accounts.current_account()
+    if not accounts.is_admin(account) and has_content_limits(account):
+        mid = mid or await mam_id_for_hash(hash_val)
+        torrent = await lookup_mam_torrent(mid) if mid else None
+        if mid and torrent is None:
+            return jsonify({"status": "error", "message": "MouseSearch couldn't confirm this book with "
+                                                          "MyAnonaMouse. Try again later."}), 502
+        if torrent is None or content_blocked(account, torrent):
+            return jsonify({"status": "error", "message": "This book isn't available to your account."}), 403
+
+    recipient = kindle_recipient_for(account)
     if not recipient:
         return jsonify({"status": "error",
                         "message": "Add your Kindle address in Profile & preferences first."}), 400

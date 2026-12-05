@@ -173,6 +173,8 @@ class AppAuthTestCase(unittest.IsolatedAsyncioTestCase):
         self.config_patch = patch.dict(self.app.config, base)
         self.config_patch.start()
         self.patches = [
+            # Never this machine's data/database.json either.
+            patch.object(app_module, "DATABASE_FILE", Path(self.tmp.name) / "database.json"),
             patch.object(app_module, "torrent_client", None),
             patch.object(app_module, "save_config", lambda config: None),
             patch.object(app_module, "watch_mam_search", AsyncMock(return_value=[])),
@@ -1883,6 +1885,35 @@ class PersonalKindleTests(AppAuthTestCase):
         with patch.object(app_module, "send_torrent_to_kindle", send):
             await admin.post("/kindle/send", json={"hash": "ab" * 20}, headers=SAME_ORIGIN)
         self.assertEqual(send.await_args.kwargs["recipient"], "shared@kindle.com")
+
+    async def test_content_limits_apply_to_sending_too(self):
+        self.app.config.update(KINDLE_ENABLED=True)
+        kid = self.add_user("kid")
+        store.set_kindle_email(kid["id"], "kid@kindle.com")
+        admin = await self.sign_in("admin", self.app.test_client())
+        await admin.put(f"/api/users/{kid['id']}/content-limits", headers=SAME_ORIGIN,
+                        json={"content_limits": {"hide_flags": [16]}})
+        client = await self.sign_in("kid")
+        steamy, gentle = "cd" * 20, "ef" * 20
+        app_module.save_database({steamy: {"mid": "303", "title": "Steamy Book"},
+                                  gentle: {"mid": "301", "title": "Gentle Book"}})
+        app_module.remember_search_result(dict(mam_result(tid="303"), category="41", browseflags=16), vip_active=False)
+        app_module.remember_search_result(dict(mam_result(tid="301"), category="44", browseflags=0), vip_active=False)
+        send = AsyncMock(return_value=(True, "sent"))
+        with patch.object(app_module, "send_torrent_to_kindle", send):
+            for body in ({"hash": steamy}, {"mid": "303"}, {"hash": steamy, "mid": "301"}):
+                with self.subTest(body=body):
+                    blocked = await client.post("/kindle/send", json=body, headers=SAME_ORIGIN)
+                    self.assertEqual(blocked.status_code, 403)
+            # A torrent MouseSearch can't tie to a MAM book isn't sent either.
+            unknown = await client.post("/kindle/send", json={"hash": "aa" * 20}, headers=SAME_ORIGIN)
+            self.assertEqual(unknown.status_code, 403)
+            send.assert_not_awaited()
+            ok = await client.post("/kindle/send", json={"hash": gentle}, headers=SAME_ORIGIN)
+            self.assertEqual(ok.status_code, 200)
+            # Administrators aren't limited.
+            await admin.post("/kindle/send", json={"hash": steamy}, headers=SAME_ORIGIN)
+        self.assertEqual([c.args[0] for c in send.await_args_list], [gentle, steamy])
 
     async def test_auto_send_goes_to_whoever_the_book_is_for(self):
         self.app.config.update(KINDLE_ENABLED=True, KINDLE_AUTO_SEND=True, KINDLE_EMAIL="shared@kindle.com")
