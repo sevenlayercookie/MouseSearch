@@ -8304,6 +8304,13 @@ async def save_organized_cover(dest_path: Path, torrent_meta: dict) -> Path | No
         return None
 
 
+async def organize_toast(torrent_meta: dict, message: str, category: str, *, tell_owner: bool = False) -> None:
+    """Organizing messages name server folders and other people's books, so they go to
+    administrators; with ``tell_owner`` (it worked) also to whoever the book was for."""
+    owner = download_owner(torrent_meta) if tell_owner else None
+    await broadcast_toast(message, category, admins=True, user_ids={owner["id"]} if owner else None)
+
+
 async def _perform_organization(hash_val: str, *, require_stable_source: bool = False) -> tuple[bool, str]:
     """
     Performs the file organization for a given torrent hash.
@@ -8393,12 +8400,12 @@ async def _perform_organization(hash_val: str, *, require_stable_source: bool = 
 
         if not content_path.exists():
             app.logger.debug(f"[ORGANIZE] Source path missing: {content_path}")
-            await broadcast_toast(f"Auto-organization failed for '{torrent_meta.get('title', 'Unknown')}': Source path missing", "danger")
+            await organize_toast(torrent_meta, f"Auto-organization failed for '{torrent_meta.get('title', 'Unknown')}': Source path missing", "danger")
             return False, f"Source missing: {content_path}"
 
         if not source_ready or not stable_snapshot:
             app.logger.warning(f"[ORGANIZE] Source tree did not stabilize within 30s: {content_path}")
-            await broadcast_toast(
+            await organize_toast(torrent_meta,
                 f"Auto-organization delayed for '{torrent_meta.get('title', 'Unknown')}': Source files still changing",
                 "warning"
             )
@@ -8407,10 +8414,10 @@ async def _perform_organization(hash_val: str, *, require_stable_source: bool = 
         stable_snapshot = build_source_tree_snapshot(content_path)
         if not content_path.exists():
             app.logger.debug(f"[ORGANIZE] Source path missing: {content_path}")
-            await broadcast_toast(f"Auto-organization failed for '{torrent_meta.get('title', 'Unknown')}': Source path missing", "danger")
+            await organize_toast(torrent_meta, f"Auto-organization failed for '{torrent_meta.get('title', 'Unknown')}': Source path missing", "danger")
             return False, f"Source missing: {content_path}"
         if not stable_snapshot:
-            await broadcast_toast(f"Auto-organization delayed for '{torrent_meta.get('title', 'Unknown')}': No files linked", "warning")
+            await organize_toast(torrent_meta, f"Auto-organization delayed for '{torrent_meta.get('title', 'Unknown')}': No files linked", "warning")
             return False, "No files found."
     
     try: dest_path.mkdir(parents=True, exist_ok=True)
@@ -8441,7 +8448,7 @@ async def _perform_organization(hash_val: str, *, require_stable_source: bool = 
         shown = ", ".join(clashes[:3]) + (f" and {len(clashes) - 3} more" if len(clashes) > 3 else "")
         app.logger.warning(f"[ORGANIZE] '{title}': {len(clashes)} file name(s) already used in {dest_path} by "
                            f"other files: {shown}. Nothing was linked or overwritten.")
-        await broadcast_toast(
+        await organize_toast(torrent_meta,
             f"Auto-organization of '{title}' stopped: {len(clashes)} of its files have the same name as "
             f"files already in {dest_path} ({shown}). Nothing was overwritten; give books their own "
             f"folders in the path template.",
@@ -8480,13 +8487,13 @@ async def _perform_organization(hash_val: str, *, require_stable_source: bool = 
 
     total = files_linked + files_exist
     if total == 0:
-        await broadcast_toast(f"Auto-organization delayed for '{torrent_meta.get('title', 'Unknown')}': No files linked", "warning")
+        await organize_toast(torrent_meta, f"Auto-organization delayed for '{torrent_meta.get('title', 'Unknown')}': No files linked", "warning")
         return False, "No files found."
 
     final_snapshot = build_source_tree_snapshot(content_path)
     if require_stable_source and final_snapshot != stable_snapshot:
         app.logger.warning(f"[ORGANIZE] Source tree changed during organization for {hash_val}")
-        await broadcast_toast(
+        await organize_toast(torrent_meta,
             f"Auto-organization delayed for '{torrent_meta.get('title', 'Unknown')}': Source files changed during linking",
             "warning"
         )
@@ -8495,7 +8502,7 @@ async def _perform_organization(hash_val: str, *, require_stable_source: bool = 
     if failed_files:
         failed_count = len(failed_files)
         first_failed_path, first_error = failed_files[0]
-        await broadcast_toast(
+        await organize_toast(torrent_meta,
             f"Auto-organization delayed for '{torrent_meta.get('title', 'Unknown')}': {failed_count} file operation(s) failed",
             "warning"
         )
@@ -8520,7 +8527,8 @@ async def _perform_organization(hash_val: str, *, require_stable_source: bool = 
     # User-friendly success message
     title = torrent_meta.get('title', 'Unknown')
     author = torrent_meta.get('author', 'Unknown Author')
-    await broadcast_toast(f"Successfully auto-organized '{title}' by {author}", "success")
+    await organize_toast(torrent_meta, f"Successfully auto-organized '{title}' by {author}", "success",
+                         tell_owner=True)
     
     # Return detailed message with both user-friendly text and technical details
     details = (

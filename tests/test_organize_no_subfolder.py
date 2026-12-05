@@ -170,6 +170,7 @@ class SharedFolderClashTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("01.mp3", message)
             self.assertEqual(status, "pending")
             self.assertIn("same name", toast.await_args.args[0])
+            self.assertTrue(toast.await_args.kwargs["admins"])  # it names server folders
             # Nothing of Book Two was linked, and Book One's file is untouched.
             self.assertEqual((library / "01.mp3").read_bytes(), b"one-1")
             self.assertFalse((library / "03.mp3").exists())

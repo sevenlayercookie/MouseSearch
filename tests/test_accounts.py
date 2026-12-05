@@ -2746,6 +2746,21 @@ class EventAudienceTests(unittest.IsolatedAsyncioTestCase):
                          ["hardcover-enrichment"])
         self.assertEqual(status.qsize(), 2)
 
+    async def test_organize_messages_go_to_administrators_and_the_books_owner(self):
+        admin_q, owner_q, other_q = asyncio.Queue(), asyncio.Queue(), asyncio.Queue()
+        viewers = {admin_q: {"user_id": 1, "admin": True}, owner_q: {"user_id": 2, "admin": False},
+                   other_q: {"user_id": 3, "admin": False}}
+        with patch.object(app_module, "connected_websockets", set(viewers)), \
+                patch.object(app_module, "sse_viewers", viewers), \
+                patch.object(app_module, "download_owner", return_value={"id": 2, "username": "kid"}):
+            # Problems name server folders: administrators only, the owner included.
+            await app_module.organize_toast({"added_by": "kid"}, "stopped: files already in /mnt/media/x", "warning")
+            self.assertEqual((admin_q.qsize(), owner_q.qsize(), other_q.qsize()), (1, 0, 0))
+            # It worked: administrators and whoever the book was for, nobody else.
+            await app_module.organize_toast({"added_by": "kid"}, "Successfully auto-organized 'X'", "success",
+                                            tell_owner=True)
+            self.assertEqual((admin_q.qsize(), owner_q.qsize(), other_q.qsize()), (2, 1, 0))
+
     async def test_events_reach_only_their_audience(self):
         admin_q, user_q, other_q = asyncio.Queue(), asyncio.Queue(), asyncio.Queue()
         viewers = {admin_q: {"user_id": 1, "admin": True}, user_q: {"user_id": 2, "admin": False},
