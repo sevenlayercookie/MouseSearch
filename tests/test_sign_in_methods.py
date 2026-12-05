@@ -138,6 +138,28 @@ class PasskeyTests(AppAuthTestCase):
         _, phished = await self.sign_in_with(device, origin="https://evil.example")
         self.assertEqual(phished.status_code, 401)
 
+    async def test_bad_passkeys_from_one_address_dont_lock_out_everyone(self):
+        self.add_user("kid")
+        device = SoftAuthenticator()
+        await self.register(await self.sign_in("kid"), device)
+
+        attacker = self.app.test_client()
+        stranger = SoftAuthenticator()
+        attacker_address = {"client": ("203.0.113.9", 4000)}
+        for _ in range(core.login_throttle.max_per_user + 2):
+            options = await (await attacker.post("/passkey/login/options", headers=SAME_ORIGIN)).get_json()
+            await attacker.post("/passkey/login/verify", headers=SAME_ORIGIN, scope_base=attacker_address, json={
+                "ceremony": options["ceremony"], "credential": stranger.get(options["options"])})
+        # Everyone else still signs in with their passkey.
+        _, response = await self.sign_in_with(device)
+        self.assertEqual(response.status_code, 200, await response.get_data(as_text=True))
+        # The guessing address is still slowed down once it reaches the per-address limit.
+        for _ in range(core.login_throttle.max_per_ip):
+            options = await (await attacker.post("/passkey/login/options", headers=SAME_ORIGIN)).get_json()
+            last = await attacker.post("/passkey/login/verify", headers=SAME_ORIGIN, scope_base=attacker_address, json={
+                "ceremony": options["ceremony"], "credential": stranger.get(options["options"])})
+        self.assertEqual(last.status_code, 429)
+
     async def test_cannot_remove_the_last_way_to_sign_in(self):
         user = store.create_user("passkeyonly", role="user")
         token = store.create_signin_link(user["id"], lifetime=app_module.timedelta(hours=1))

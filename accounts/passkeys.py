@@ -212,7 +212,9 @@ async def login_verify():
     if (disabled := _disabled_response()) is not None:
         return disabled
     ip = request.remote_addr or ""
-    if core.login_throttle.retry_after(ip, "~passkey"):
+    # Throttled by address only: a bad passkey names no user, and one shared name would let
+    # anyone lock everybody out of passkey sign-in.
+    if core.login_throttle.retry_after(ip, None):
         return _error("Too many failed sign-in attempts. Try again later.", 429)
     data = await request.get_json(silent=True) or {}
     ceremony = _take_ceremony(data.get("ceremony"), "login")
@@ -222,7 +224,7 @@ async def login_verify():
     try:
         credential = parse_authentication_credential_json(data.get("credential") or {})
     except Exception:
-        core.login_throttle.failed(ip, "~passkey")
+        core.login_throttle.failed(ip, None)
         return failure
     passkey = store.get_passkey(bytes_to_base64url(credential.raw_id))
     user = store.get_user(passkey["user_id"]) if passkey else None
@@ -230,7 +232,7 @@ async def login_verify():
     handle = credential.response.user_handle
     handle_owner = store.user_by_webauthn_handle(handle) if handle else user
     if user is None or handle_owner is None or handle_owner["id"] != user["id"]:
-        core.login_throttle.failed(ip, "~passkey")
+        core.login_throttle.failed(ip, None)
         return failure
     if not user["enabled"]:
         return _error(f"The MouseSearch account '{user['username']}' is disabled.", 403)
@@ -245,7 +247,7 @@ async def login_verify():
             require_user_verification=True,
         )
     except InvalidAuthenticationResponse as exc:
-        core.login_throttle.failed(ip, "~passkey")
+        core.login_throttle.failed(ip, None)
         current_app.logger.warning(f"[AUTH] Passkey sign-in failed for '{user['username']}' from {ip}: {exc}")
         return failure
     store.record_passkey_use(passkey["credential_id"], verified.new_sign_count)

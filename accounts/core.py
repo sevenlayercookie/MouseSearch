@@ -626,18 +626,23 @@ class LoginThrottle:
             return deque()
         return bucket
 
-    def retry_after(self, ip: str, username: str) -> int:
+    def retry_after(self, ip: str, username: str | None) -> int:
+        """Seconds to wait; ``username`` None counts the address only (a passkey names no user)."""
         now = time.monotonic()
-        for key, limit in ((f"ip:{ip}", self.max_per_ip), (f"user:{username.lower()}", self.max_per_user)):
+        keys = [(f"ip:{ip}", self.max_per_ip)]
+        if username is not None:
+            keys.append((f"user:{username.lower()}", self.max_per_user))
+        for key, limit in keys:
             bucket = self._recent(key, now)
             if len(bucket) >= limit:
                 return max(1, int(self.window - (now - bucket[0])))
         return 0
 
-    def failed(self, ip: str, username: str) -> None:
+    def failed(self, ip: str, username: str | None) -> None:
         now = time.monotonic()
         self._failures[f"ip:{ip}"].append(now)
-        self._failures[f"user:{username.lower()}"].append(now)
+        if username is not None:
+            self._failures[f"user:{username.lower()}"].append(now)
 
     def succeeded(self, username: str) -> None:
         self._failures.pop(f"user:{username.lower()}", None)
