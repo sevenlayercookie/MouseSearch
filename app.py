@@ -6232,9 +6232,18 @@ account_requests.configure(
     announce=announce_book_request,
     hardcover_search=hardcover_book_search,
 )
+def wish_snapshot(item: dict) -> dict:
+    """The trusted snapshot ``wish_search`` just stored for this result. Raw MAM results only have
+    ``fl_vip``, so rebuilding it here couldn't tell whether the book is free for a VIP account."""
+    cached = trusted_search_results.get(str(item.get("id") or "").strip())
+    if cached:
+        return dict(cached["torrent"])
+    return trusted_torrent_snapshot(item, vip_active=False)
+
+
 account_wishes.configure(
     search=wish_search,
-    snapshot=lambda item: trusted_torrent_snapshot(item, vip_active=bool(item.get("vip_freeleech"))),
+    snapshot=wish_snapshot,
     found=lambda item: account_wishes.tell_found(item, broadcast=broadcast_payload),
 )
     

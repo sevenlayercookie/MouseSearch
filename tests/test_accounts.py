@@ -2699,6 +2699,23 @@ class GuestAccessTests(AppAuthTestCase):
         self.assertIn("/login", response.headers["Location"])
 
 
+class WishSnapshotTests(AppAuthTestCase):
+    async def test_a_book_free_for_vips_is_saved_as_free_while_vip(self):
+        vip_only = dict(mam_result(tid="404"), free=0, fl_vip=1)
+        with patch.object(app_module, "watch_mam_search", AsyncMock(return_value=[vip_only])), \
+                patch.object(app_module, "mam_vip_active", AsyncMock(return_value=True)):
+            items = await app_module.wish_search({"tor[text]": "x"})
+        torrent = wishes._hooks["snapshot"](items[0])
+        self.assertTrue(torrent["is_free"])
+        self.assertTrue(torrent["vip_freeleech"])
+        # Not VIP: the same book costs ratio.
+        app_module.trusted_search_results.clear()
+        with patch.object(app_module, "watch_mam_search", AsyncMock(return_value=[vip_only])), \
+                patch.object(app_module, "mam_vip_active", AsyncMock(return_value=False)):
+            items = await app_module.wish_search({"tor[text]": "x"})
+        self.assertFalse(wishes._hooks["snapshot"](items[0])["is_free"])
+
+
 class EventViewerRecheckTests(AppAuthTestCase):
     async def test_a_demoted_or_disabled_viewer_loses_what_they_may_see(self):
         boss = self.add_user("boss", role="admin", policy="unrestricted")
