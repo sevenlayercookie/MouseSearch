@@ -2,7 +2,10 @@
 leave it, the one-time update for setups where blank meant {Author}/{Title}, and two books whose
 files share a name."""
 import json
+import os
+import shutil
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -129,18 +132,34 @@ class SharedFolderClashTests(unittest.IsolatedAsyncioTestCase):
             result = await module._perform_organization(hash_val)
             return result, module.load_database()[hash_val]["status"], toast
 
-    def make_book(self, root, name, files):
+    async def organize_folder_keeping_entry(self, hash_val, folder, library, db, *, use_copy=True):
+        client = AsyncMock()
+        client.get_torrent_info.return_value = {"name": folder.name, "save_path": str(folder.parent), "progress": 1}
+        with patch.object(module, "DATABASE_FILE", db), patch.object(module, "torrent_client", client), \
+             patch.object(module, "resolve_local_content_path", return_value=folder), \
+             patch.object(module, "broadcast_toast", AsyncMock()) as toast, \
+             patch.dict(module.app.config, ORGANIZED_PATH=str(library), AUTO_ORGANIZE_USE_COPY=use_copy,
+                        AUTO_ORGANIZE_SAVE_COVER=False, REL_PATH_TEMPLATE="",
+                        DESTINATION_PATHS=[], CATEGORY_OVERRIDES=[]):
+            result = await module._perform_organization(hash_val)
+            return result, module.load_database()[hash_val]["status"], toast
+
+    def make_book(self, root, name, files, *, downloaded_at=None):
         folder = Path(root) / name
         folder.mkdir()
         for file_name, data in files.items():
             (folder / file_name).write_bytes(data)
+            if downloaded_at is not None:
+                os.utime(folder / file_name, (downloaded_at, downloaded_at))
         return folder
 
     async def test_a_second_book_with_the_same_file_names_is_not_mixed_in(self):
         with tempfile.TemporaryDirectory() as root:
             library, db = Path(root) / "library", str(Path(root) / "db.json")
             first = self.make_book(root, "Book One", {"01.mp3": b"one-1", "02.mp3": b"one-2"})
-            second = self.make_book(root, "Book Two", {"01.mp3": b"two-1", "03.mp3": b"two-3"})
+            # Same name and size as Book One's 01.mp3, but downloaded at another time.
+            second = self.make_book(root, "Book Two", {"01.mp3": b"two-1", "03.mp3": b"two-3"},
+                                    downloaded_at=time.time() + 3600)
             (ok, _), status, _ = await self.organize_folder("a" * 40, first, library, db, title="Book One")
             self.assertTrue(ok)
             self.assertEqual(status, "organized")
@@ -167,14 +186,67 @@ class SharedFolderClashTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(ok, message)
                 self.assertEqual(status, "organized")
 
-    def test_same_contents_count_as_the_same_file(self):
+    def test_a_copy_is_judged_by_size_and_time_without_reading_it(self):
         with tempfile.TemporaryDirectory() as root:
-            a, b, c = Path(root) / "a", Path(root) / "b", Path(root) / "c"
-            a.write_bytes(b"same"); b.write_bytes(b"same"); c.write_bytes(b"diff")
-            self.assertTrue(module.same_file_contents(a, b))
-            self.assertFalse(module.same_file_contents(a, c))
-            self.assertFalse(module.same_file_contents(a, Path(root)))  # a folder in the way
+            source = Path(root) / "source"
+            source.write_bytes(b"audio")
+            copy, other, longer = Path(root) / "copy", Path(root) / "other", Path(root) / "longer"
+            shutil.copy2(source, copy)  # as organizing copies
+            other.write_bytes(b"AUDIO")
+            os.utime(other, (source.stat().st_mtime + 3600,) * 2)
+            longer.write_bytes(b"more audio")
+            os.utime(longer, (source.stat().st_mtime,) * 2)
+            with patch("filecmp.cmp", side_effect=AssertionError("read the whole file")), \
+                 patch("builtins.open", side_effect=AssertionError("read the whole file")):
+                self.assertTrue(module.same_file(source, copy))
+                self.assertFalse(module.same_file(source, other))   # same size, another time
+                self.assertFalse(module.same_file(source, longer))  # same time, another size
+                self.assertFalse(module.same_file(source, Path(root)))  # a folder in the way
 
+    def readd(self, db, hash_val, title):
+        """The same torrent downloaded again: a new pending entry, as add_torrent_to_client writes it."""
+        with patch.object(module, "DATABASE_FILE", db):
+            metadata = module.load_database()
+            entry = {"status": "pending", "title": title, "author": "Someone", "main_cat": "13"}
+            entry.update(module.organize_record(metadata.get(hash_val)))
+            metadata[hash_val] = entry
+            module.save_database(metadata)
+
+    async def test_organizing_a_book_again_over_its_rewritten_copies_works(self):
+        # A library app (Audiobookshelf, Calibre) rewrote the organized copies with metadata.
+        with tempfile.TemporaryDirectory() as root:
+            library, db = Path(root) / "library", str(Path(root) / "db.json")
+            book = self.make_book(root, "Book One", {"01.mp3": b"one-1", "02.mp3": b"one-2"})
+            (ok, _), _, _ = await self.organize_folder("a" * 40, book, library, db, title="Book One", use_copy=True)
+            self.assertTrue(ok)
+            with patch.object(module, "DATABASE_FILE", db):
+                self.assertEqual(module.load_database()["a" * 40]["organized_to"], str(library))
+            (library / "01.mp3").write_bytes(b"one-1 with tags written in")
+            self.readd(db, "a" * 40, "Book One")
+            (ok, message), status, _ = await self.organize_folder_keeping_entry("a" * 40, book, library, db)
+            self.assertTrue(ok, message)
+            self.assertEqual(status, "organized")
+            self.assertEqual((library / "01.mp3").read_bytes(), b"one-1 with tags written in")  # not overwritten
+
+    async def test_books_organized_before_folders_were_recorded_can_be_organized_again(self):
+        with tempfile.TemporaryDirectory() as root:
+            library, db = Path(root) / "library", str(Path(root) / "db.json")
+            library.mkdir()
+            (library / "01.mp3").write_bytes(b"one-1 with tags written in")
+            book = self.make_book(root, "Book One", {"01.mp3": b"one-1"})
+            with patch.object(module, "DATABASE_FILE", db):
+                module.save_database({"a" * 40: {"status": "organized", "title": "Book One"}})  # an older entry
+            self.readd(db, "a" * 40, "Book One")
+            (ok, message), status, _ = await self.organize_folder_keeping_entry("a" * 40, book, library, db)
+            self.assertTrue(ok, message)
+            self.assertEqual(status, "organized")
+
+    def test_a_new_entry_keeps_where_the_torrent_was_organized(self):
+        self.assertEqual(module.organize_record({"status": "organized", "organized_to": "/lib/A"}),
+                         {"organized_to": "/lib/A"})
+        self.assertEqual(module.organize_record({"status": "organized"}), {"organized_before": True})
+        self.assertEqual(module.organize_record({"status": "pending"}), {})
+        self.assertEqual(module.organize_record(None), {})
 
 if __name__ == "__main__":
     unittest.main()

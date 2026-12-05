@@ -4619,6 +4619,7 @@ async def _add_torrent_to_client(
             if resolved_hash:
                 if auto_organize_tracking_enabled():
                     metadata = load_database()
+                    metadata_payload.update(organize_record(metadata.get(resolved_hash)))
                     metadata[resolved_hash] = metadata_payload
                     save_database(metadata)
                     app.logger.info(f"Saved metadata for torrent hash: {resolved_hash}")
@@ -4669,6 +4670,7 @@ async def _add_torrent_to_client(
             
             metadata = load_database()
             normalized_hash = normalize_info_hash(hash_val)
+            previous_entry = metadata.get(normalized_hash)
             metadata[normalized_hash] = {
                 "mid": id, "author": author, "title": title,
                 "added_on": datetime.now().isoformat(),
@@ -4688,6 +4690,7 @@ async def _add_torrent_to_client(
             for attribution_key in ("added_by", "approved_by"):
                 if incoming_data.get(attribution_key):
                     metadata[normalized_hash][attribution_key] = incoming_data[attribution_key]
+            metadata[normalized_hash].update(organize_record(previous_entry))
             save_database(metadata)
             app.logger.info(f"Saved metadata for torrent hash: {normalized_hash}")
     
@@ -8131,28 +8134,52 @@ async def wait_for_stable_source_tree(
 
 # --- Two books, one file name ---
 
-def same_file_contents(source: Path, dest: Path) -> bool:
-    """True when ``dest`` is ``source`` (a hard link) or an identical copy of it."""
+def same_file(source: Path, dest: Path) -> bool:
+    """True when ``dest`` is ``source`` (a hard link) or a copy of it.
+
+    A copy is judged by size and modification time (organizing copies with copy2, which keeps
+    the time): reading both files in full would take long for large audiobooks.
+    """
     try:
         if not dest.is_file():
             return False
         if os.path.samefile(source, dest):
             return True
-        if source.stat().st_size != dest.stat().st_size:
-            return False
-        return filecmp.cmp(source, dest, shallow=False)
+        source_stat, dest_stat = source.stat(), dest.stat()
+        # Within 2 s: some filesystems (FAT) keep times to 2 s.
+        return source_stat.st_size == dest_stat.st_size and abs(source_stat.st_mtime - dest_stat.st_mtime) < 2
     except OSError:
         return False
 
 
 def find_destination_clashes(snapshot, source_base: Path, dest_path: Path) -> list[str]:
     """Files of this book whose destination already holds something else, e.g. another book's
-    01.mp3 when books share a folder. An earlier organize of this same book is not a clash."""
+    01.mp3 when books share a folder."""
     return [
         rel for rel, _ in snapshot or ()
         if (dest_path / Path(rel)).exists()
-        and not same_file_contents(source_base / Path(rel), dest_path / Path(rel))
+        and not same_file(source_base / Path(rel), dest_path / Path(rel))
     ]
+
+
+def organize_record(previous_entry: dict | None) -> dict:
+    """What a new database entry for the same torrent keeps from the old one: where it was
+    organized to, so organizing it again there isn't taken for a clash with another book."""
+    previous_entry = previous_entry or {}
+    if previous_entry.get("organized_to"):
+        return {"organized_to": previous_entry["organized_to"]}
+    if previous_entry.get("status") == "organized" or previous_entry.get("organized_before"):
+        return {"organized_before": True}  # organized before folders were recorded
+    return {}
+
+
+def organizing_into_own_folder(torrent_meta: dict, dest_path: Path) -> bool:
+    """This book was organized into ``dest_path`` before, so files there are its own copies
+    (which a library app may have rewritten since)."""
+    organized_to = torrent_meta.get("organized_to")
+    if organized_to:
+        return organized_to == str(dest_path)
+    return bool(torrent_meta.get("organized_before"))
 
 
 # --- Covers saved next to organized books ---
@@ -8398,7 +8425,8 @@ async def _perform_organization(hash_val: str, *, require_stable_source: bool = 
 
     # Never mix books: if a file name is already taken by something else (another book in a
     # shared folder), link nothing and leave this book pending instead of half-organizing it.
-    clashes = await asyncio.to_thread(find_destination_clashes, stable_snapshot, source_base_path, dest_path)
+    clashes = [] if organizing_into_own_folder(torrent_meta, dest_path) else \
+        await asyncio.to_thread(find_destination_clashes, stable_snapshot, source_base_path, dest_path)
     if clashes:
         title = torrent_meta.get('title', 'Unknown')
         shown = ", ".join(clashes[:3]) + (f" and {len(clashes) - 3} more" if len(clashes) > 3 else "")
@@ -8474,7 +8502,10 @@ async def _perform_organization(hash_val: str, *, require_stable_source: bool = 
     # Re-read: other downloads may have been added while the files were linked, and saving the
     # copy read at the start would drop them.
     metadata = load_database()
-    metadata.setdefault(hash_val, torrent_meta)['status'] = 'organized'
+    entry = metadata.setdefault(hash_val, torrent_meta)
+    entry['status'] = 'organized'
+    entry['organized_to'] = str(dest_path)
+    entry.pop('organized_before', None)
     save_database(metadata)
     
     # User-friendly success message
