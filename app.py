@@ -8763,7 +8763,12 @@ def refresh_sse_viewer(viewer: dict) -> bool:
     if user is None:
         return False
     viewer["admin"] = has_capability(user, CAP_ADMIN)
+    viewer["status"] = has_capability(user, CAP_STATUS)
     return True
+
+
+# How often an open event stream re-checks its account, busy or not.
+SSE_RECHECK_SECONDS = 15.0
 
 
 @app.route('/events')
@@ -8786,20 +8791,26 @@ async def events():
     app.logger.debug(f"[SSE] Client connected ip={client_ip} active_clients={len(connected_websockets)}")
 
     async def event_stream():
+        last_checked = time.monotonic()
         try:
             while True:
                 # Wait for new data, but timeout every 15 seconds to send a heartbeat
                 yield ": connected\n\n"
                 try:
-                    # Wait for a real message
                     data = await asyncio.wait_for(queue.get(), timeout=15.0)
-                    yield f"data: {data}\n\n"
                 except asyncio.TimeoutError:
-                    # No message received in 15s; send a comment (heartbeat)
-                    # Comments start with ':' and are ignored by the browser EventSource
+                    data = None
+                # Re-check the account on a timer, not only when the stream is quiet: while
+                # anything downloads, progress events arrive every few seconds.
+                if data is None or time.monotonic() - last_checked >= SSE_RECHECK_SECONDS:
+                    last_checked = time.monotonic()
                     if not refresh_sse_viewer(viewer):
                         break  # signed out, disabled or demoted to nothing: end the stream
+                if data is None:
+                    # A comment (heartbeat): starts with ':' and is ignored by EventSource.
                     yield ": keep-alive\n\n"
+                else:
+                    yield f"data: {data}\n\n"
         finally:
             connected_websockets.discard(queue)
             sse_viewers.pop(queue, None)

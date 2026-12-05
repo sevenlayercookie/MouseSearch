@@ -2647,6 +2647,20 @@ class GuestAccessTests(AppAuthTestCase):
         self.assertIn("/login", response.headers["Location"])
 
 
+class EventViewerRecheckTests(AppAuthTestCase):
+    async def test_a_demoted_or_disabled_viewer_loses_what_they_may_see(self):
+        boss = self.add_user("boss", role="admin", policy="unrestricted")
+        viewer = {"auth_method": "session", "admin": True, "status": True,
+                  "session_token": store.create_session(boss["id"], lifetime=timedelta(days=1))}
+        self.assertTrue(app_module.refresh_sse_viewer(viewer))
+        self.assertTrue(viewer["admin"])
+        store.update_user(boss["id"], {"role": "user"})
+        self.assertTrue(app_module.refresh_sse_viewer(viewer))
+        self.assertFalse(viewer["admin"])  # no more admin-only events
+        store.update_user(boss["id"], {"enabled": False})
+        self.assertFalse(app_module.refresh_sse_viewer(viewer))  # the stream ends
+
+
 class EventAudienceTests(unittest.IsolatedAsyncioTestCase):
     async def test_guests_only_get_events_they_may_see(self):
         plain, status = asyncio.Queue(), asyncio.Queue()
