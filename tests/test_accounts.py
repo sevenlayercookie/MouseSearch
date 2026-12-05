@@ -1915,6 +1915,20 @@ class PersonalKindleTests(AppAuthTestCase):
             await admin.post("/kindle/send", json={"hash": steamy}, headers=SAME_ORIGIN)
         self.assertEqual([c.args[0] for c in send.await_args_list], [gentle, steamy])
 
+    async def test_guests_and_deleted_users_books_never_go_to_the_shared_kindle(self):
+        self.app.config.update(KINDLE_ENABLED=True, KINDLE_AUTO_SEND=True, KINDLE_EMAIL="shared@kindle.com")
+        boss = self.add_user("boss", role="admin", policy="unrestricted")
+        gone = self.add_user("gone")
+        store.delete_user(gone["id"])
+        async with self.app.app_context():
+            for added_by in ("guest", "gone", "never-existed"):
+                with self.subTest(added_by=added_by):
+                    self.assertFalse(app_module.kindle_auto_send_target({"added_by": added_by})[0])
+            # Administrators' downloads (signed in, or with sign-in off) still use it.
+            self.assertTrue(app_module.kindle_auto_send_target({"added_by": "boss"})[0])
+            self.assertTrue(app_module.kindle_auto_send_target({"added_by": ""})[0])
+            self.assertTrue(app_module.kindle_auto_send_target({})[0])
+
     async def test_auto_send_goes_to_whoever_the_book_is_for(self):
         self.app.config.update(KINDLE_ENABLED=True, KINDLE_AUTO_SEND=True, KINDLE_EMAIL="shared@kindle.com")
         kid = self.add_user("kid")

@@ -8619,14 +8619,16 @@ def kindle_auto_send_target(book_info: dict | None) -> tuple[bool, str, dict | N
     """Whether a finished download goes to a Kindle, and where: ``(send, recipient, owner)``.
 
     A user's own downloads and requests go to their own Kindle when they turned
-    that on. The shared auto-send setting covers the administrators' downloads.
+    that on. The shared auto-send setting covers the administrators' downloads
+    only: never a guest's, or one for an account that has since been deleted.
     """
     if not app.config.get("KINDLE_ENABLED"):
         return False, "", None
     owner = download_owner(book_info)
     if owner and owner.get("kindle_email") and (owner.get("prefs") or {}).get("KINDLE_AUTO_SEND"):
         return True, owner["kindle_email"], owner
-    if owner and not has_capability(owner, CAP_ADMIN):
+    added_by = str((book_info or {}).get("added_by") or "").strip()
+    if added_by and not (owner and has_capability(owner, CAP_ADMIN)):
         return False, "", owner  # someone else's book: never to the shared Kindle
     return kindle_auto_send_enabled(), "", owner
 
