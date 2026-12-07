@@ -1409,6 +1409,64 @@ class HealthNotificationTests(AppAuthTestCase):
             {"service": "ntfy", "url": "https://ntfy.example/x", "events": ["account_health"]}, admin=True)["events"])
 
 
+class TrackerErrorDismissTests(AppAuthTestCase):
+    """MAM's 'important tracker errors' alert can be dismissed until MAM records a newer error."""
+    def health(self, count=5, latest=1796612000.51):
+        load = {"snatch_summary": {"ite": {"name": "Important Tracker Errors", "count": count, "latest": latest}}}
+        return app_module.summarize_mam_health(load, [])
+
+    def keys(self, data):
+        return [alert["key"] for alert in app_module.with_seeding_risks(data)["alerts"]]
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.patches.append(patch.dict(app_module._mam_health_cache, {"at": 0.0, "data": None}))
+        self.patches[-1].start()
+
+    async def dismiss(self, client):
+        return await client.delete("/api/mam-alerts/tracker_errors", headers=SAME_ORIGIN)
+
+    def test_the_alert_says_it_can_be_dismissed(self):
+        data = self.health()
+        alert = next(a for a in data["alerts"] if a["key"] == "tracker_errors")
+        self.assertTrue(alert["dismissible"])
+        self.assertEqual(data["tracker_errors_latest"], 1796612000.51)
+        self.assertFalse(any(a.get("dismissible") for a in data["alerts"] if a["key"] != "tracker_errors"))
+
+    async def test_dismissed_until_a_newer_error(self):
+        app_module._mam_health_cache["data"] = self.health()
+        admin_client = await self.sign_in("admin", self.app.test_client())
+        self.assertEqual((await self.dismiss(admin_client)).status_code, 200)
+        self.assertNotIn("tracker_errors", self.keys(self.health()))
+        # Older errors aging out (fewer, same latest) keep it dismissed; a newer one brings it back.
+        self.assertNotIn("tracker_errors", self.keys(self.health(count=3)))
+        self.assertIn("tracker_errors", self.keys(self.health(count=5, latest=1796700000.0)))
+
+    async def test_without_a_time_more_errors_bring_it_back(self):
+        app_module._mam_health_cache["data"] = self.health(latest=None)
+        admin_client = await self.sign_in("admin", self.app.test_client())
+        self.assertEqual((await self.dismiss(admin_client)).status_code, 200)
+        self.assertNotIn("tracker_errors", self.keys(self.health(latest=None)))
+        self.assertIn("tracker_errors", self.keys(self.health(count=6, latest=None)))
+
+    async def test_only_administrators_and_only_when_there_are_errors(self):
+        admin_client = await self.sign_in("admin", self.app.test_client())
+        self.assertEqual((await self.dismiss(admin_client)).status_code, 409)  # nothing loaded yet
+        app_module._mam_health_cache["data"] = self.health(count=0)
+        self.assertEqual((await self.dismiss(admin_client)).status_code, 409)
+        app_module._mam_health_cache["data"] = self.health()
+        self.add_user("kid")
+        kid_client = await self.sign_in("kid", self.app.test_client())
+        self.assertEqual((await self.dismiss(kid_client)).status_code, 403)
+        self.assertIsNone(store.dismissed_health_alert("tracker_errors"))
+
+    def test_the_watch_job_leaves_a_dismissed_alert_out(self):
+        store.dismiss_health_alert("tracker_errors", 5, 1796612000.51)
+        self.assertEqual(app_module.shown_mam_alerts(self.health()), [])
+        self.assertEqual([a["key"] for a in app_module.shown_mam_alerts(self.health(latest=1796700000.0))],
+                         ["tracker_errors"])
+
+
 class TrackerMessageTests(AppAuthTestCase):
     async def asyncSetUp(self):
         await super().asyncSetUp()

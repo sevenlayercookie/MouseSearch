@@ -182,6 +182,14 @@ def _get_conn() -> sqlite3.Connection:
                 torrent_hash TEXT PRIMARY KEY,
                 dismissed_at TEXT NOT NULL
             );
+            -- Account-health alerts an administrator dismissed, with MAM's figures at the time,
+            -- so the alert comes back when they change (app.py).
+            CREATE TABLE IF NOT EXISTS health_alert_dismissed (
+                alert_key TEXT PRIMARY KEY,
+                count INTEGER NOT NULL DEFAULT 0,
+                latest REAL,
+                dismissed_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS invites (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 token_hash TEXT NOT NULL UNIQUE,
@@ -1461,6 +1469,23 @@ def dismiss_seeding(torrent_hash: str) -> bool:
 def dismissed_seeding_hashes() -> set[str]:
     with _lock:
         return {row[0] for row in _get_conn().execute("SELECT torrent_hash FROM seeding_dismissed").fetchall()}
+
+
+def dismiss_health_alert(alert_key: str, count: int, latest: float | None) -> None:
+    """Stop showing an account-health alert while MAM's figures for it stay as they are now."""
+    with _lock:
+        conn = _get_conn()
+        conn.execute("INSERT OR REPLACE INTO health_alert_dismissed (alert_key, count, latest, dismissed_at) "
+                     "VALUES (?, ?, ?, ?)", (alert_key, int(count), latest, utc_now_iso()))
+        conn.commit()
+
+
+def dismissed_health_alert(alert_key: str) -> dict | None:
+    """What MAM said when the alert was dismissed (``count``, ``latest``), or None."""
+    with _lock:
+        row = _get_conn().execute("SELECT count, latest FROM health_alert_dismissed WHERE alert_key = ?",
+                                  (alert_key,)).fetchone()
+    return {"count": row[0], "latest": row[1]} if row else None
 
 
 def set_download_hash(torrent_id, torrent_hash: str) -> int:

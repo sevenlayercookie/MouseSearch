@@ -5403,6 +5403,13 @@ def _count(entry) -> int:
         return 0
 
 
+def _float(value) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _size(entry) -> int:
     try:
         return int((entry or {}).get("size") or 0)
@@ -5439,7 +5446,9 @@ def summarize_mam_health(load: dict, history: list | None) -> dict:
                                                   "Trying to download past the limit blocks downloading for up to 24 hours."})
     tracker_errors = _count(summary.get("ite"))
     if tracker_errors:
-        alerts.append({"key": "tracker_errors", "tone": "warning", "text": f"{tracker_errors} important tracker error(s). Check your client."})
+        # Dismissible: an administrator may have dealt with them, and MAM keeps counting them for a while.
+        alerts.append({"key": "tracker_errors", "tone": "warning", "dismissible": True,
+                       "text": f"{tracker_errors} important tracker error(s). Check your client."})
     connectable = str(summary.get("connectable") or "").lower()
     if connectable and connectable != "yes":
         alerts.append({"key": "not_connectable", "tone": "warning", "text": "MyAnonaMouse can't connect to your torrent client."})
@@ -5498,6 +5507,7 @@ def summarize_mam_health(load: dict, history: list | None) -> dict:
         "alerts": alerts,
         "connectable": connectable,
         "tracker_errors": tracker_errors,
+        "tracker_errors_latest": _float((summary.get("ite") or {}).get("latest")),
         "duplicates": _count(summary.get("duplicates")),
         "reseed_requests": _count(summary.get("reseed")),
         "recently_deleted": _count({"count": summary.get("recently_deleted")}),
@@ -5683,6 +5693,36 @@ async def mam_account_health():
     return jsonify(with_seeding_risks(data))
 
 
+def tracker_errors_dismissed(data: dict) -> bool:
+    """The tracker-error alert was dismissed and MAM hasn't recorded a newer error since
+    (or, if MAM gives no time, there aren't more of them than then)."""
+    saved = account_store.dismissed_health_alert("tracker_errors")
+    if not saved:
+        return False
+    latest = data.get("tracker_errors_latest")
+    if latest is not None and saved["latest"] is not None:
+        return latest <= saved["latest"]
+    return int(data.get("tracker_errors") or 0) <= saved["count"]
+
+
+def shown_mam_alerts(data: dict) -> list[dict]:
+    """The account-health alerts, less any an administrator dismissed that still stand as they were."""
+    alerts = data.get("alerts") or []
+    if any(alert.get("key") == "tracker_errors" for alert in alerts) and tracker_errors_dismissed(data):
+        alerts = [alert for alert in alerts if alert.get("key") != "tracker_errors"]
+    return alerts
+
+
+@app.route('/api/mam-alerts/tracker_errors', methods=['DELETE'])
+async def dismiss_tracker_errors_alert():
+    """Administrators: stop warning about MAM's important tracker errors until a new one appears."""
+    data = _mam_health_cache.get("data")
+    if not data or not data.get("tracker_errors"):
+        return jsonify({"error": "There are no tracker errors to dismiss."}), 409
+    account_store.dismiss_health_alert("tracker_errors", data["tracker_errors"], data.get("tracker_errors_latest"))
+    return jsonify({"ok": True})
+
+
 @app.route('/api/seeding-risks/<torrent_hash>', methods=['DELETE'])
 async def dismiss_seeding_risk(torrent_hash: str):
     """Administrators: stop warning that one unsatisfied torrent isn't seeding."""
@@ -5700,7 +5740,7 @@ def with_seeding_risks(data: dict) -> dict:
             "seeding_risks": account_seeding.risks(), "tracker_messages": account_seeding.tracker_messages(),
             "deleted_torrents": account_seeding.deleted_torrents(),
             "recently_deleted_url": f"{app.config['MAM_API_URL'].rstrip('/')}/tor/recentlyDeleted.php",
-            "alerts": [*data.get("alerts", []), *account_seeding.local_alerts()]}
+            "alerts": [*shown_mam_alerts(data), *account_seeding.local_alerts()]}
 
 
 @app.route('/api/deleted-torrents/<torrent_hash>/remove', methods=['POST'])
@@ -6176,7 +6216,7 @@ async def account_health_watch_job() -> int:
             or not account_seeding.unsatisfied_loaded()):
         try:
             health = await fetch_mam_account_health()
-            mam_alerts = {f"mam:{alert['key']}": alert["text"] for alert in health.get("alerts", []) if alert.get("key")}
+            mam_alerts = {f"mam:{alert['key']}": alert["text"] for alert in shown_mam_alerts(health) if alert.get("key")}
             state["mam_checked_at"] = account_store.utc_now_iso()
         except Exception as exc:
             app.logger.warning(f"[HEALTH-ALERTS] Couldn't check MyAnonaMouse: {exc}")

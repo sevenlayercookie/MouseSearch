@@ -173,8 +173,10 @@
         latest = data;
         const alerts = $('mam-health-alerts');
         alerts.innerHTML = (data.alerts || []).map((alert) => `
-            <div class="alert alert-${alert.tone === 'danger' ? 'danger' : 'warning'} small py-2 mb-2">
-              <i class="bi bi-exclamation-triangle-fill me-1"></i>${escapeHtml(alert.text)}</div>`).join('');
+            <div class="alert alert-${alert.tone === 'danger' ? 'danger' : 'warning'} small py-2 mb-2 d-flex align-items-start gap-2">
+              <span class="flex-grow-1"><i class="bi bi-exclamation-triangle-fill me-1"></i>${escapeHtml(alert.text)}</span>
+              ${alert.dismissible ? `<button type="button" class="btn btn-sm btn-link text-reset p-0 flex-shrink-0" data-dismiss-alert="${escapeHtml(alert.key)}"
+                title="Hide this until MyAnonaMouse reports a new one">Dismiss</button>` : ''}</div>`).join('');
 
         const unsat = data.unsat || {};
         const pct = unsat.limit ? Math.min(100, Math.round((unsat.count / unsat.limit) * 100)) : 0;
@@ -329,6 +331,21 @@
             const remove = event.target.closest('[data-remove-deleted]');
             if (remove) {
                 openRemoveDialog(remove.dataset.removeDeleted);
+                return;
+            }
+            const dismissAlert = event.target.closest('[data-dismiss-alert]');
+            if (dismissAlert) {
+                const key = dismissAlert.dataset.dismissAlert;
+                dismissAlert.disabled = true;
+                try {
+                    const response = await fetch(`${BASE}/api/mam-alerts/${encodeURIComponent(key)}`, {
+                        method: 'DELETE', headers: { Accept: 'application/json' } });
+                    if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || 'Couldn\'t dismiss it.');
+                    if (latest) render({ ...latest, alerts: (latest.alerts || []).filter((alert) => alert.key !== key) });
+                } catch (error) {
+                    dismissAlert.disabled = false;
+                    window.showToast?.(error.message, 'danger');
+                }
                 return;
             }
             const dismiss = event.target.closest('[data-dismiss-risk]');
