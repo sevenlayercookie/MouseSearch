@@ -7073,6 +7073,9 @@ async def admin_user_hardcover_unlink(user_id: int):
     return jsonify({"status": "success", "message": f"Unlinked {user['username']}'s Hardcover account."})
 
 
+INFO_HASH_RE = re.compile(r"[0-9a-f]{40}")
+
+
 @app.route('/mam/search', methods=['GET'])
 async def mam_search():
     if not await login_mam(): 
@@ -7178,7 +7181,12 @@ async def mam_search():
     for field, enabled in srch_in_fields.items():
         if enabled:
             params[f"tor[srchIn][{field}]"] = "true"
-    if query:
+    # One torrent by its info hash (e.g. opening an unsatisfied torrent): MAM's tor[hash]
+    # finds exactly that torrent, whatever the other filters say, so the text is left out.
+    torrent_hash = request.args.get("hash", "").strip().lower()
+    if INFO_HASH_RE.fullmatch(torrent_hash):
+        params["tor[hash]"] = torrent_hash
+    elif query:
         search_text = query
         if author_on:
             author_variant = build_author_initials_variant(query)

@@ -47,7 +47,8 @@ class PagerTests(unittest.TestCase):
         self.assertEqual(module.results_page_number("99999999"), module.RESULTS_MAX_PAGE)
 
 
-class SearchPagingTests(unittest.IsolatedAsyncioTestCase):
+class MamSearchCase(unittest.IsolatedAsyncioTestCase):
+    """Runs /mam/search against a stand-in MAM and returns the params MAM was asked with."""
     async def search(self, query_string, *, found=120, rows=50):
         response = Mock()
         response.json.return_value = {"data": [mam_row(i) for i in range(1, rows + 1)], "found": found}
@@ -61,6 +62,8 @@ class SearchPagingTests(unittest.IsolatedAsyncioTestCase):
             html = await result.get_data(as_text=True)
         return upstream.call_args.kwargs["params"], html
 
+
+class SearchPagingTests(MamSearchCase):
     async def test_first_page_asks_mam_from_the_start(self):
         params, html = await self.search({})
         self.assertEqual(params["perpage"], 50)
@@ -78,6 +81,51 @@ class SearchPagingTests(unittest.IsolatedAsyncioTestCase):
         params, _ = await self.search({"page": "abc", "per_page": "-5"})
         self.assertEqual(params["perpage"], 50)
         self.assertNotIn("tor[startNumber]", params)
+
+
+class SearchByHashTests(MamSearchCase):
+    HASH = "C9FA1E9627258B1CA233D506F0912E421411BB6B"
+
+    async def test_a_hash_asks_mam_for_that_torrent_instead_of_the_text(self):
+        params, _ = await self.search({"hash": self.HASH}, found=1, rows=1)
+        self.assertEqual(params["tor[hash]"], self.HASH.lower())
+        self.assertNotIn("tor[text]", params)
+
+    async def test_something_that_is_not_a_hash_is_ignored(self):
+        for value in ("abc", self.HASH + "0", "z" * 40):
+            params, _ = await self.search({"hash": value})
+            self.assertNotIn("tor[hash]", params, value)
+            self.assertEqual(params["tor[text]"], "x")
+
+    async def test_without_a_hash_the_text_is_searched(self):
+        params, _ = await self.search({})
+        self.assertNotIn("tor[hash]", params)
+        self.assertIn("tor[text]", params)
+
+
+class SearchErrorMarkerTests(unittest.IsolatedAsyncioTestCase):
+    """The page tells a failed search from an empty one by the data-search-error marker."""
+    async def get_html(self, upstream):
+        with patch.dict(module.app.config, {**module.FALLBACK_CONFIG, "MAX_SEARCH_RESULTS": 50}), \
+             patch.object(module, "login_mam", AsyncMock(return_value=True)), \
+             patch.object(module, "fetch_mam_json_load", AsyncMock(return_value={})), \
+             patch.object(module, "request_mam", upstream), \
+             patch.object(module, "torrent_client", None), \
+             patch.object(module, "load_database", return_value={}):
+            result = await module.app.test_client().get('/mam/search', query_string={"query": "x"})
+            return await result.get_data(as_text=True)
+
+    async def test_a_failed_mam_search_is_marked(self):
+        html = await self.get_html(AsyncMock(side_effect=module.httpx.ReadTimeout("slow")))
+        self.assertIn("data-search-error", html)
+        self.assertIn("MAM timed out", html)
+
+    async def test_no_results_is_not_marked_as_a_failure(self):
+        response = Mock()
+        response.json.return_value = {"data": [], "found": 0}
+        html = await self.get_html(AsyncMock(return_value=response))
+        self.assertIn("No results found", html)
+        self.assertNotIn("data-search-error", html)
 
 
 class PerPagePreferenceTests(unittest.IsolatedAsyncioTestCase):

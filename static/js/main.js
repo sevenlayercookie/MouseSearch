@@ -8133,10 +8133,16 @@ document.addEventListener("DOMContentLoaded", async function () {
             scrollToResultsWrapper();
         }
 
+        // Resolves to 'ok', 'failed' (the search or MAM gave an error) or 'superseded'
+        // (a newer search replaced this one before it finished).
         return fetch(searchUrl, { signal: controller.signal })
-            .then(response => response.text())
+            .then(response => {
+                // A proxy's timeout page or a server error isn't results: show it as a failure.
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                return response.text();
+            })
             .then(html => {
-                if (searchRequestId !== latestSearchRequestId) return;
+                if (searchRequestId !== latestSearchRequestId) return 'superseded';
                 wrapper.style.display = 'block';
                 // Keep download category choices for surviving rows when only sorting.
                 const categoriesById = new Map();
@@ -8180,12 +8186,14 @@ document.addEventListener("DOMContentLoaded", async function () {
                 initializeSnatchedTorrents();
                 applyHideDownloadedResultsFilter();
                 startHardcoverEnrichmentLoading(resultsContainer);
+                return resultsContainer.querySelector('[data-search-error]') ? 'failed' : 'ok';
             })
             .catch(error => {
-                if (searchRequestId !== latestSearchRequestId) return;
+                if (searchRequestId !== latestSearchRequestId) return 'superseded';
                 const errorText = error?.message ? `Search failed: ${error.message}` : 'Search failed.';
                 wrapper.style.display = 'block';
-                resultsContainer.innerHTML = `<div class="alert alert-danger">${errorText}</div>`;
+                resultsContainer.innerHTML = `<div class="alert alert-danger" data-search-error>${escapeHtml(errorText)}</div>`;
+                return 'failed';
             })
             .finally(() => {
                 activeSearchRequests = Math.max(0, activeSearchRequests - 1);
@@ -8553,15 +8561,32 @@ document.addEventListener("DOMContentLoaded", async function () {
     }
 
     // Open a torrent's details from elsewhere (e.g. the requests panel). If it is
-    // not in the current results, search for its title and pick it out by id.
-    window.MouseSearchOpenBook = async function (id, { title = '' } = {}) {
-        if (openDeepLink(id)) return true;
-        if (!title) return false;
-        const params = new URLSearchParams({ query: title, search_in_title: 'true', searchType: 'all' });
+    // not in the current results, search for it and pick it out by id: by its info
+    // hash when known (MAM finds exactly that torrent), otherwise by its title.
+    // Warns when it can't open it, and says whether MAM lacks the book or the search
+    // failed. Resolves to 'found', 'missing', 'failed' or 'superseded' (another search
+    // replaced this one: no warning, the newer search is what the person wants now).
+    window.MouseSearchOpenBook = async function (id, { title = '', hash = '' } = {}) {
+        if (openDeepLink(id)) return 'found';
+        hash = /^[0-9a-f]{40}$/i.test(hash) ? hash.toLowerCase() : '';
+        if (!title && !hash) {
+            showToast("Couldn't open that book: there's nothing to search MyAnonaMouse for.", 'warning');
+            return 'missing';
+        }
+        const params = hash
+            ? new URLSearchParams({ query: title, hash })
+            : new URLSearchParams({ query: title, search_in_title: 'true', searchType: 'all' });
         restoreFormFromURL(params);
         history.pushState({ type: 'search', query: params.toString() }, '', `?${params.toString()}`);
-        await performSearch(params.toString(), false, { skipPostSearchScroll: true });
-        return openDeepLink(id);
+        const outcome = await performSearch(params.toString(), false, { skipPostSearchScroll: true });
+        if (outcome === 'superseded') return 'superseded';
+        if (openDeepLink(id)) return 'found';
+        if (outcome === 'failed') {
+            showToast("MyAnonaMouse's search didn't work just now, so that book couldn't be opened. Try again in a moment.", 'warning');
+            return 'failed';
+        }
+        showToast("Couldn't find that book on MyAnonaMouse anymore.", 'warning');
+        return 'missing';
     };
 
     // Result Click Handling (Download/Series)

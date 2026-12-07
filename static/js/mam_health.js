@@ -90,7 +90,7 @@
     function torrentLink(item) {
         const title = escapeHtml(item.title || `Torrent ${item.torrent_id}`);
         return item.torrent_id ? `<a href="#book=${encodeURIComponent(item.torrent_id)}" data-open-book="${escapeHtml(item.torrent_id)}"
-            data-title="${escapeHtml(item.title)}" class="link-body-emphasis fw-semibold">${title}</a>` : `<span class="fw-semibold">${title}</span>`;
+            data-title="${escapeHtml(item.title)}" data-hash="${escapeHtml(item.hash || '')}" class="link-body-emphasis fw-semibold">${title}</a>` : `<span class="fw-semibold">${title}</span>`;
     }
 
     // MAM's own figures: seeding time and deadline once finished, how far along before that.
@@ -348,8 +348,7 @@
             const link = event.target.closest('[data-open-book]');
             if (!link || typeof window.MouseSearchOpenBook !== 'function') return;
             event.preventDefault();
-            const found = await window.MouseSearchOpenBook(link.dataset.openBook, { title: link.dataset.title });
-            if (!found) window.showToast?.("Couldn't find that book on MyAnonaMouse anymore.", 'warning');
+            await window.MouseSearchOpenBook(link.dataset.openBook, { title: link.dataset.title, hash: link.dataset.hash });
         });
     });
 })();

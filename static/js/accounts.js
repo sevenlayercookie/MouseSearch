@@ -854,8 +854,7 @@
     async function openRequestedBook(torrentId, title) {
         bootstrap.Offcanvas.getOrCreateInstance($('requestsOffcanvas')).hide();
         if (typeof window.MouseSearchOpenBook !== 'function') return;
-        const found = await window.MouseSearchOpenBook(torrentId, { title });
-        if (!found) toast("Couldn't find that book on MyAnonaMouse anymore.", 'warning');
+        await window.MouseSearchOpenBook(torrentId, { title });
     }
 
     function initRequestsPanel() {
@@ -1217,8 +1216,7 @@
                 event.preventDefault();
                 bootstrap.Offcanvas.getOrCreateInstance(offcanvas).hide();
                 if (typeof window.MouseSearchOpenBook === 'function') {
-                    const found = await window.MouseSearchOpenBook(link.dataset.openBook, { title: link.dataset.title });
-                    if (!found) toast("Couldn't find that book on MyAnonaMouse anymore.", 'warning');
+                    await window.MouseSearchOpenBook(link.dataset.openBook, { title: link.dataset.title });
                 }
                 return;
             }
