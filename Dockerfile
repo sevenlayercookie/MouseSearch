@@ -57,4 +57,5 @@ CMD exec hypercorn --bind ${ADDRESS}:${PORT} \
      --access-logfile ${ACCESS_LOGFILE} \
      --error-logfile - \
      --log-level info app:app \
-     --graceful-timeout 5
+     --graceful-timeout 5 \
+     ${ROOT_PATH:+--root-path "$ROOT_PATH"}

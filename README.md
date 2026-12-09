@@ -83,6 +83,8 @@ MouseSearch can be deployed in two ways:
 
 The application will be available at `http://<your-server-ip>:5000`.
 
+To serve MouseSearch under a reverse proxy subpath, set `ROOT_PATH=/mousesearch` in `.env` when using the example Compose file. If you use your own Compose file, pass `ROOT_PATH` through `env_file` or `environment`. Keep the prefix when forwarding requests, as shown in the [reverse proxy example](#serving-under-a-url-prefix-reverse-proxy-subpath), using port `5000` if the proxy runs on the Docker host and you kept the example port mapping. After upgrading, any nonempty `ROOT_PATH` already passed to the container takes effect. If you already pass `--root-path` in a custom Compose command, that command still controls the prefix.
+
 ---
 
 ## Installation Method 2: Bare Metal
@@ -178,6 +180,7 @@ Open the `.env` file and configure the following settings.
 | :--- | :--- | :--- |
 | `QUART_SECRET_KEY` | **Yes** | A long, random string for session security. You can generate one with `openssl rand -hex 32` (or just smash on the keyboard a bit) |
 | `MAM_ID` | **Yes** | Your initial `mam_id` cookie value from [MyAnonamouse](https://www.myanonamouse.net/preferences/index.php?view=security). MouseSearch maintains its own session: it automatically adopts rotated `mam_id` values returned by MAM and persists the latest one. Use a session dedicated to MouseSearch so it does not share a cookie chain with other apps. |
+| `ROOT_PATH` | No | URL prefix for reverse proxy deployments, such as `/mousesearch` without a trailing slash. Leave empty to serve at `/`. |
 | `MAM_PROXY_ENABLED` | No | Enables the MAM-specific proxy feature. Defaults to `false`. |
 | `MAM_PROXY_URL` | No | Optional outbound proxy used for MAM requests, such as `http://gluetun:8888`, `http://user:pass@proxy:8080`, or `socks5h://user:pass@proxy:1080`. |
 | `MAM_PROXY_ONLY` | No | Keeps the proxy scoped to MAM traffic when `true`. Defaults to `true`. |
