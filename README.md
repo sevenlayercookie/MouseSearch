@@ -5,7 +5,30 @@
 # MouseSearch
 MouseSearch is a self-hosted web application that provides a clean, fast search interface for MyAnonamouse (MAM). It connects directly to the MAM API for searching and supports modular torrent client integrations (qBittorrent, Deluge, Transmission, rTorrent) for one-click downloading, bridging the gap between your favorite tracker and your download client.
 
-
+> [!CAUTION]
+> **IMPORTANT: MouseSearch and MyAnonamouse Rule 1.7**
+>
+> Following MyAnonamouse's updated policy regarding AI and LLMs,
+> I can no longer recommend the use of MouseSearch with MyAnonamouse.
+>
+> In the interest of full transparency, MouseSearch was developed
+> with AI assistance, including providing MaM API documentation
+> to AI coding tools during development. As such, the current
+> version of MouseSearch does not meet the stated requirements
+> of Rule 1.7.
+>
+> **Users should discontinue using MouseSearch with MaM.
+> Continued use may put your MaM account at risk of a permanent ban.**
+>
+> Future development is uncertain. I am considering whether a
+> provider-agnostic architecture with an entirely human-developed
+> MaM integration could offer a compliant path forward. However,
+> no such solution has been established or confirmed as compliant.
+>
+> Thank you to everyone who has supported MouseSearch.
+> It has been a privilege to contribute to this wonderful community.
+>
+> — sevenlayercookie
 
 ## Key Features
 
